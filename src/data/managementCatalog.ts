@@ -1,3 +1,11 @@
+export type ManagementLinkKind =
+  | 'management_panel'
+  | 'event_signup'
+  | 'ecommerce_store'
+  | 'sales_receipt'
+  | 'church_ministry'
+  | 'therapy';
+
 export interface ManagementOptionItem {
   id: string;
   code: string;
@@ -6,59 +14,60 @@ export interface ManagementOptionItem {
   operationMode: string;
   featureFocus: string;
   suggestedSubdomain: string;
+  recommendedLinkKind: ManagementLinkKind;
   title: string;
   prompt: string;
 }
 
 export const MANAGEMENT_SECTORS = [
-  'Clínica Médica, Consultórios & Prontuários',
-  'Clínica Odontológica, Estética & Psicologia',
-  'Clínica Veterinária & Pet Shop',
-  'Loja de Roupas, Calçados & Moda',
-  'Loja de Eletrônicos, Celulares & Informática',
-  'Loja de Cosméticos, Perfumaria & Beleza',
-  'Supermercado, Atacarejo & Hortifruti',
-  'Padaria, Confeitaria, Mercearia & Açougue',
-  'Farmácia, Drogaria & Manipulação',
-  'Restaurante, Igreja, Academia & Serviços',
+  'Eventos, Shows, Conferências & Cadastro de Evento',
+  'Banco de Dados de Eventos, Credenciamento & Check-in',
+  'Pagamentos, PIX, Mensalidades & Conciliação',
+  'Estoque, Almoxarifado, Lotes & Fornecedores',
+  'Cadastro Geral, Participantes, Membros & CRM',
+  'Clínica Médica, Psicologia, Odonto & Prontuários',
+  'Loja de Roupas, Eletrônicos, Calçados & Moda',
+  'Supermercado, Atacarejo, Padaria & Hortifruti',
+  'Farmácia, Drogaria, Pet Shop & Veterinária',
+  'Igreja, Ministério, Restaurante, Academia & Serviços',
 ] as const; // 10
 
 const PANEL_TYPES = [
+  'Gerenciamento de Pagamentos, PIX, Baixas e Recibos',
+  'Cadastro de Evento, Ingressos, Lotes e Presença',
+  'Banco de Dados de Evento, Participantes e Exportação',
+  'Controle de Estoque, Entradas, Saídas e Insumos',
   'Painel Completo com Login, Cadastro e Operação',
-  'Controle de Estoque, Lotes e Fornecedores',
-  'Frente de Caixa (PDV), Vendas e Recibos',
-  'Agenda de Atendimentos, Triagem e Prontuário',
+  'Frente de Caixa (PDV), Vendas e Faturamento',
   'Gestão Financeira, Fluxo de Caixa e Cobranças',
-  'Cadastro de Clientes, CRM e Fidelidade',
-  'Painel de Equipe, Permissões e Escalas',
-  'Gestão de Compras, Pedidos e Reposição',
-  'Ordens de Serviço, Comandas e Entregas',
-  'Relatórios Gerenciais, Metas e Auditoria',
+  'Agenda de Atendimentos, Reservas e Filas',
+  'Painel de Equipe, Permissões e Auditoria',
+  'Relatórios Gerenciais, Metas e Banco de Dados',
 ]; // 10
 
 const OPERATION_MODES = [
   'Unidade Única + Login Seguro',
-  'Rede Multifilial com Controle por Equipe',
-  'Atendimento Express no Balcão/Recepção',
-  'Operação Integrada com Catálogo Online',
-  'Controle de Validade, Vencimentos e Alertas',
-  'Acesso por Níveis (Gerente, Operador, Cliente)',
-  'Emissão Automática de Protocolo e Comprovante',
-  'Gestão de Comissões e Produtividade',
-  'Portal de Cadastro Self-Service do Cliente',
-  'Dashboard Executivo em Tempo Real',
+  'Rede Multifilial e Multi-Eventos com Controle por Equipe',
+  'Credenciamento Express na Portaria / Balcão',
+  'Operação Integrada com Catálogo e Inscrição Online',
+  'Controle de Lotes, Validade, Vencimentos e Alertas',
+  'Acesso por Níveis (Administrador, Operador, Participante)',
+  'Emissão Automática de Comprovante, QR e Recibo',
+  'Gestão de Comissões, Taxas e Produtividade',
+  'Portal Self-Service de Cadastro e Pagamento',
+  'Dashboard Executivo e Banco de Dados em Tempo Real',
 ]; // 10
 
 const FEATURE_FOCUSES = [
-  'com login e cadastro de operadores e clientes pronto para celular e computador (#1)',
-  'com busca rápida por código, nome e categoria em nuvem (#2)',
-  'com registro de movimentações e histórico completo por turno (#3)',
-  'com painel de metas diárias e fechamento de caixa (#4)',
-  'com alertas de estoque mínimo e reposição automática (#5)',
-  'com ficha cadastral completa e observações clínicas/comerciais (#6)',
-  'com agendamento de horários e confirmação de presença (#7)',
-  'com controle de entrada e saída de mercadorias e lotes (#8)',
-  'com emissão de recibo numerado e protocolo para o cliente (#9)',
+  'com login, cadastro e banco de dados pronto para celular e computador (#1)',
+  'com busca rápida por código, CPF, ingresso, pagamento ou produto (#2)',
+  'com registro de movimentações e histórico completo por turno/evento (#3)',
+  'com painel de metas diárias, vendas e fechamento de caixa (#4)',
+  'com alertas de estoque mínimo, lotes esgotando e reposição automática (#5)',
+  'com ficha cadastral completa, pagamento confirmado e observações (#6)',
+  'com agendamento de horários, check-in e confirmação de presença (#7)',
+  'com controle de entrada e saída de mercadorias, kits e equipamentos (#8)',
+  'com emissão de recibo numerado, comprovante PIX e protocolo (#9)',
   'com link exclusivo em subdomínio próprio para toda a equipe (#10)',
 ]; // 10
 
@@ -81,6 +90,23 @@ function slugify(raw: string): string {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 26);
+}
+
+function inferLinkKind(sector: string, panelType: string): ManagementLinkKind {
+  const combined = `${sector} ${panelType}`.toLowerCase();
+  if (combined.includes('evento') && (combined.includes('cadastro') || combined.includes('ingresso'))) {
+    return 'event_signup';
+  }
+  if (combined.includes('recibo')) {
+    return 'sales_receipt';
+  }
+  if (combined.includes('igreja')) {
+    return 'church_ministry';
+  }
+  if (combined.includes('clínica') || combined.includes('psicologia')) {
+    return 'therapy';
+  }
+  return 'management_panel';
 }
 
 export function getManagementOptionAt(index: number): ManagementOptionItem {
@@ -110,8 +136,9 @@ export function getManagementOptionAt(index: number): ManagementOptionItem {
     operationMode,
     featureFocus,
     suggestedSubdomain,
+    recommendedLinkKind: inferLinkKind(sector, panelType),
     title: `${sector} · ${panelType}`,
-    prompt: `Gerar Painel de Gerenciamento com login de cadastro e link compartilhável para ${sector}: ${panelType} (${operationMode}), ${featureFocus}.`,
+    prompt: `Gerar Painel de Gerenciamento completo com banco de dados, login e link compartilhável para ${sector}: ${panelType} (${operationMode}), ${featureFocus}.`,
   };
 }
 

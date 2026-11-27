@@ -117,6 +117,20 @@ const STARTER_PROMPTS = [
   'TCC Avançada: protocolo de reestruturação cognitiva para ansiedade e perfeccionismo',
 ];
 
+const CHAT_LINK_KIND_OPTIONS: Array<{ value: LinkKind; label: string }> = [
+  { value: 'management_panel', label: 'Painel de Gerenciamento + Login' },
+  { value: 'signup', label: 'Cadastro / Formulário' },
+  { value: 'ecommerce_store', label: 'Loja (Compra & Venda)' },
+  { value: 'event_signup', label: 'Cadastro para Evento' },
+  { value: 'church_ministry', label: 'Igreja & Ministério' },
+  { value: 'therapy', label: 'Clínica / Terapia' },
+  { value: 'prescription_doc', label: 'Documento de Receita' },
+  { value: 'sales_receipt', label: 'Recibo Compra e Venda' },
+  { value: 'auth_portal', label: 'App com Login e Registro' },
+  { value: 'portfolio', label: 'Portfólio & Artes' },
+  { value: 'article', label: 'Artigo / Texto Completo' },
+];
+
 function renderSafeMessageContent(content: string) {
   const segments = content.split(/(```[\s\S]*?```)/g);
   return segments.map((seg, idx) => {
@@ -180,6 +194,7 @@ export const BlubeckChat: React.FC<BlubeckChatProps> = ({ user, onSendToSiteBuil
   const [mgmtSearch, setMgmtSearch] = useState('');
   const [mgmtSector, setMgmtSector] = useState('Todos');
   const [mgmtPage, setMgmtPage] = useState(0);
+  const [showBoxMgmtBar, setShowBoxMgmtBar] = useState(true);
 
   // 2,400+ Photo & Video Editor Catalog State (Basic 50% = 1.2k, Advanced 100% = 2.4k)
   const [mediaSearch, setMediaSearch] = useState('');
@@ -880,7 +895,7 @@ export const BlubeckChat: React.FC<BlubeckChatProps> = ({ user, onSendToSiteBuil
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 h-[calc(100vh-120px)] min-h-[640px]">
       {/* Left Panel (Basic = Management 50% + Psychology + Sessions | Advanced = AI Bank + Management 100% + Psychology + Recommender + Sessions) */}
       <aside className="lg:col-span-5 bg-[#0E131D] border border-slate-800/90 rounded-xl p-4 flex flex-col gap-3.5 overflow-hidden">
-        <div className="flex items-center gap-1.5 overflow-x-auto p-1.5 bg-[#07090E] border border-slate-800 rounded-lg shrink-0">
+        <div className="flex items-center gap-1.5 overflow-x-auto p-1.5 bg-[#07090E] border border-slate-800 rounded-lg shrink-0 blubeck-scroll-bar">
           {modeTier === 'advanced' && (
             <button
               type="button"
@@ -1544,7 +1559,7 @@ export const BlubeckChat: React.FC<BlubeckChatProps> = ({ user, onSendToSiteBuil
             </p>
           </div>
 
-          <div className="flex items-center gap-2 overflow-x-auto max-w-full pb-1">
+          <div className="flex items-center gap-2 overflow-x-auto max-w-full pb-1.5 blubeck-scroll-bar">
             <button
               type="button"
               onClick={() => {
@@ -1664,13 +1679,13 @@ export const BlubeckChat: React.FC<BlubeckChatProps> = ({ user, onSendToSiteBuil
                   Envie perguntas, anexe fotos ou vídeos para análise/edição, crie artes vetoriais ou gere páginas com link para abrir em nova aba.
                 </p>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full">
+              <div className="w-full flex items-stretch gap-2.5 overflow-x-auto pb-2 blubeck-scroll-bar">
                 {STARTER_PROMPTS.map((prompt) => (
                   <button
                     key={prompt}
                     type="button"
                     onClick={() => void handleSendMessage(prompt, 'chat')}
-                    className="p-3.5 text-left text-xs text-slate-300 bg-[#07090E] hover:bg-slate-800/70 border border-slate-800 rounded-lg transition-colors"
+                    className="min-w-[230px] max-w-[260px] shrink-0 p-3.5 text-left text-xs text-slate-300 bg-[#07090E] hover:bg-slate-800/70 border border-slate-800 rounded-lg transition-colors"
                   >
                     {prompt}
                   </button>
@@ -1790,14 +1805,148 @@ export const BlubeckChat: React.FC<BlubeckChatProps> = ({ user, onSendToSiteBuil
 
         {/* Composer Toolbar & Inputs */}
         <div className="p-4 border-t border-slate-800 bg-[#0A0F18] space-y-3">
-          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+          {/* 10,000 Management Options (Pagamento, Evento, Estoque, Banco de Dados) inside scrollable bar */}
+          <div className="rounded-lg bg-[#07090E] border border-slate-800 p-2.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Building2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                <span className="text-[11px] font-semibold text-white truncate">
+                  Gerenciamento na Caixa: Pagamento, Cadastro de Evento, Estoque & Banco de Dados
+                </span>
+                <span className="text-[10px] font-mono text-cyan-400 whitespace-nowrap">
+                  ({modeTier === 'basic'
+                    ? `${TOTAL_BASIC_MANAGEMENT_OPTIONS.toLocaleString('pt-BR')} Básico`
+                    : `${TOTAL_MANAGEMENT_OPTIONS.toLocaleString('pt-BR')} Completo`}
+                  )
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBoxMgmtBar((v) => !v)}
+                className="px-2 py-0.5 text-[10px] rounded bg-slate-800 text-slate-300 hover:text-white whitespace-nowrap shrink-0"
+              >
+                {showBoxMgmtBar ? 'Recolher Barra' : 'Expandir 10k Opções'}
+              </button>
+            </div>
+
+            {showBoxMgmtBar && (
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative flex-1 min-w-[180px]">
+                    <Search className="w-3 h-3 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={mgmtSearch}
+                      onChange={(e) => {
+                        setMgmtSearch(e.target.value);
+                        setMgmtPage(0);
+                      }}
+                      placeholder="Buscar: pagamento, cadastro de evento, estoque, banco de dados..."
+                      className="w-full pl-7 pr-2.5 py-1 text-[11px] bg-[#0E131D] border border-slate-800 rounded-md text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      disabled={mgmtPage === 0}
+                      onClick={() => setMgmtPage((p) => Math.max(0, p - 1))}
+                      className="p-1 rounded bg-[#0E131D] border border-slate-800 text-slate-300 disabled:opacity-40 hover:text-white"
+                      title="Página anterior"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="text-[10px] font-mono text-slate-400 px-1 whitespace-nowrap">
+                      Pág. {mgmtPage + 1}/{mgmtTotalPages} · {mgmtCatalogPage.totalMatches.toLocaleString('pt-BR')}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={mgmtPage + 1 >= mgmtTotalPages}
+                      onClick={() => setMgmtPage((p) => Math.min(mgmtTotalPages - 1, p + 1))}
+                      className="p-1 rounded bg-[#0E131D] border border-slate-800 text-slate-300 disabled:opacity-40 hover:text-white"
+                      title="Próxima página"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 blubeck-scroll-bar">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMgmtSector('Todos');
+                      setMgmtPage(0);
+                    }}
+                    className={`px-2.5 py-1 text-[10px] font-medium rounded-md border whitespace-nowrap shrink-0 transition-colors ${
+                      mgmtSector === 'Todos'
+                        ? 'bg-cyan-500 text-slate-950 border-cyan-400 font-semibold'
+                        : 'bg-[#0E131D] border-slate-800 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Todos ({mgmtCatalogPage.tierTotal.toLocaleString('pt-BR')})
+                  </button>
+                  {MANAGEMENT_SECTORS.map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => {
+                        setMgmtSector(sec);
+                        setMgmtPage(0);
+                      }}
+                      className={`px-2.5 py-1 text-[10px] font-medium rounded-md border whitespace-nowrap shrink-0 transition-colors ${
+                        mgmtSector === sec
+                          ? 'bg-cyan-500 text-slate-950 border-cyan-400 font-semibold'
+                          : 'bg-[#0E131D] border-slate-800 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {sec}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-stretch gap-2 overflow-x-auto pb-1.5 blubeck-scroll-bar">
+                  {mgmtCatalogPage.items.map((opt) => (
+                    <div
+                      key={opt.id}
+                      className="min-w-[235px] max-w-[250px] shrink-0 p-2.5 rounded-lg bg-[#0E131D] border border-slate-800 hover:border-cyan-500/50 transition-colors flex flex-col justify-between gap-2"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
+                          <span className="text-cyan-400 font-semibold">{opt.code}</span>
+                          <span className="text-slate-500 truncate">{opt.suggestedSubdomain}</span>
+                        </div>
+                        <div className="text-[11px] font-semibold text-slate-100 line-clamp-2 leading-snug">
+                          {opt.panelType}
+                        </div>
+                        <div className="text-[10px] text-slate-400 truncate">{opt.sector}</div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={sending}
+                        onClick={() => {
+                          setActionMode('generate_link');
+                          setLinkKind(opt.recommendedLinkKind);
+                          void handleSendMessage(opt.prompt, 'generate_link', opt.recommendedLinkKind);
+                        }}
+                        className="w-full py-1 px-2 rounded bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-[10px] font-semibold transition-colors disabled:opacity-40"
+                      >
+                        Operar com IA
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 overflow-x-auto p-1.5 rounded-lg bg-[#07090E] border border-slate-800 blubeck-scroll-bar">
             <button
               type="button"
               onClick={() => setActionMode('chat')}
               className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                 actionMode === 'chat'
                   ? 'bg-cyan-500/20 border-cyan-500 text-cyan-300'
-                  : 'bg-[#07090E] border-slate-800 text-slate-400 hover:text-white'
+                  : 'bg-[#0E131D] border-slate-800 text-slate-400 hover:text-white'
               }`}
             >
               Conversa / Texto
@@ -1808,7 +1957,7 @@ export const BlubeckChat: React.FC<BlubeckChatProps> = ({ user, onSendToSiteBuil
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                 actionMode === 'art'
                   ? 'bg-cyan-500/20 border-cyan-500 text-cyan-300'
-                  : 'bg-[#07090E] border-slate-800 text-slate-400 hover:text-white'
+                  : 'bg-[#0E131D] border-slate-800 text-slate-400 hover:text-white'
               }`}
             >
               <Palette className="w-3.5 h-3.5" />
@@ -1820,7 +1969,7 @@ export const BlubeckChat: React.FC<BlubeckChatProps> = ({ user, onSendToSiteBuil
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                 actionMode === 'photo_edit'
                   ? 'bg-cyan-500/20 border-cyan-500 text-cyan-300'
-                  : 'bg-[#07090E] border-slate-800 text-slate-400 hover:text-white'
+                  : 'bg-[#0E131D] border-slate-800 text-slate-400 hover:text-white'
               }`}
             >
               <Wand2 className="w-3.5 h-3.5" />
@@ -1832,7 +1981,7 @@ export const BlubeckChat: React.FC<BlubeckChatProps> = ({ user, onSendToSiteBuil
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                 actionMode === 'video_edit'
                   ? 'bg-cyan-500/20 border-cyan-500 text-cyan-300'
-                  : 'bg-[#07090E] border-slate-800 text-slate-400 hover:text-white'
+                  : 'bg-[#0E131D] border-slate-800 text-slate-400 hover:text-white'
               }`}
             >
               <Film className="w-3.5 h-3.5" />
@@ -1844,33 +1993,32 @@ export const BlubeckChat: React.FC<BlubeckChatProps> = ({ user, onSendToSiteBuil
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                 actionMode === 'generate_link'
                   ? 'bg-cyan-500/20 border-cyan-500 text-cyan-300'
-                  : 'bg-[#07090E] border-slate-800 text-slate-400 hover:text-white'
+                  : 'bg-[#0E131D] border-slate-800 text-slate-400 hover:text-white'
               }`}
             >
               <Link2 className="w-3.5 h-3.5" />
               <span>Gerar Link (Subdomínio)</span>
             </button>
-
-            {actionMode === 'generate_link' && (
-              <select
-                value={linkKind}
-                onChange={(e) => setLinkKind(e.target.value as LinkKind)}
-                className="px-2.5 py-1.5 text-xs bg-[#07090E] border border-cyan-500/40 rounded-lg text-slate-100 focus:outline-none shrink-0"
-              >
-                <option value="management_panel">Painel de Gerenciamento + Login</option>
-                <option value="signup">Cadastro / Formulário</option>
-                <option value="ecommerce_store">Loja (Compra & Venda)</option>
-                <option value="event_signup">Cadastro para Evento</option>
-                <option value="church_ministry">Igreja & Ministério</option>
-                <option value="therapy">Clínica / Terapia</option>
-                <option value="prescription_doc">Documento de Receita</option>
-                <option value="sales_receipt">Recibo Compra e Venda</option>
-                <option value="auth_portal">App com Login e Registro</option>
-                <option value="portfolio">Portfólio & Artes</option>
-                <option value="article">Artigo / Texto Completo</option>
-              </select>
-            )}
           </div>
+
+          {actionMode === 'generate_link' && (
+            <div className="flex items-center gap-1.5 overflow-x-auto p-1.5 rounded-lg bg-[#07090E] border border-cyan-500/30 blubeck-scroll-bar">
+              {CHAT_LINK_KIND_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setLinkKind(opt.value)}
+                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+                    linkKind === opt.value
+                      ? 'bg-cyan-500 text-slate-950 border-cyan-400 font-semibold'
+                      : 'bg-[#0E131D] border-slate-800 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
 
           {attachment && (
             <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-[#07090E] border border-cyan-500/40">

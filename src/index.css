@@ -42,6 +42,30 @@
   background: rgba(148, 163, 184, 0.35);
 }
 
+.blubeck-scroll-bar {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(34, 211, 238, 0.45) rgba(15, 23, 42, 0.65);
+}
+
+.blubeck-scroll-bar::-webkit-scrollbar {
+  height: 7px;
+  width: 7px;
+}
+
+.blubeck-scroll-bar::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.65);
+  border-radius: 9999px;
+}
+
+.blubeck-scroll-bar::-webkit-scrollbar-thumb {
+  background: rgba(34, 211, 238, 0.45);
+  border-radius: 9999px;
+}
+
+.blubeck-scroll-bar::-webkit-scrollbar-thumb:hover {
+  background: rgba(34, 211, 238, 0.7);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

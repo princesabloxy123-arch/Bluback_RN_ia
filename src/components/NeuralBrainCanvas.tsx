@@ -1,8 +1,10 @@
 import React, { useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 
 interface NeuralBrainCanvasProps {
   activityBoost?: boolean;
   compact?: boolean;
+  transparentBg?: boolean;
 }
 
 interface NeuronNode {
@@ -75,6 +77,7 @@ function pointInPolygon(px: number, py: number, poly: Array<[number, number]>): 
 export const NeuralBrainCanvas: React.FC<NeuralBrainCanvasProps> = ({
   activityBoost = false,
   compact = false,
+  transparentBg = false,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const boostRef = useRef<boolean>(activityBoost);
@@ -384,7 +387,13 @@ export const NeuralBrainCanvas: React.FC<NeuralBrainCanvasProps> = ({
   }, [compact]);
 
   return (
-    <div className="relative w-full h-full overflow-hidden rounded-xl border border-slate-800/80 bg-[#0A0F18]">
+    <div
+      className={
+        transparentBg
+          ? 'relative w-full h-full overflow-hidden'
+          : 'relative w-full h-full overflow-hidden rounded-xl border border-slate-800/80 bg-[#0A0F18]'
+      }
+    >
       <canvas
         ref={canvasRef}
         onMouseMove={(e) => {
@@ -413,17 +422,27 @@ interface BrainProcessingStageProps {
 export const BrainProcessingStage: React.FC<BrainProcessingStageProps> = ({
   label = 'Processando na rede neural Blubeck...',
   sublabel = 'Neurônios e sinapses processando sua solicitação',
-  heightClass = 'h-64 sm:h-72',
 }) => {
-  return (
-    <div className="rounded-xl border border-cyan-500/40 bg-[#07090E] p-3 space-y-2.5">
-      <div className={`w-full ${heightClass}`}>
-        <NeuralBrainCanvas activityBoost />
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-        <span className="text-xs font-semibold text-cyan-300">{label}</span>
-        <span className="text-[11px] font-mono text-slate-400">{sublabel}</span>
+  const overlay = (
+    <div
+      role="status"
+      aria-live="polite"
+      className="fixed inset-0 z-50 bg-[#05070B]/88 backdrop-blur-md flex flex-col items-center justify-center p-4 sm:p-8"
+    >
+      <div className="w-full max-w-2xl flex flex-col items-center justify-center gap-4">
+        <div className="w-full h-[52vh] min-h-[280px] max-h-[520px]">
+          <NeuralBrainCanvas activityBoost transparentBg />
+        </div>
+        <div className="text-center space-y-1 px-4">
+          <div className="text-sm font-semibold text-cyan-300">{label}</div>
+          <div className="text-xs font-mono text-slate-400">{sublabel}</div>
+        </div>
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(overlay, document.body);
+  }
+  return overlay;
 };

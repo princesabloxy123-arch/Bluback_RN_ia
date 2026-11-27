@@ -11,6 +11,11 @@ export const BrandMark: React.FC<BrandMarkProps> = ({ onClick }) => {
         Blubeck Neural AI
       </span>
       <div className="flex items-center gap-1.5 mt-0.5">
+        <img
+          src="/assets/aistudio/Image_November_27__2026_-_10_14AM_c8bef8cf"
+          alt="Administrador Raimundo Netto"
+          className="w-6 h-6 rounded-full object-cover object-top border border-cyan-400/70 shrink-0 shadow-sm"
+        />
         <span
           aria-hidden="true"
           className="inline-flex items-center justify-center w-4 h-4 rounded bg-gradient-to-br from-cyan-500 to-blue-600 text-[9px] font-extrabold tracking-tighter text-slate-950 shrink-0 shadow-sm"

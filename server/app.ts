@@ -572,6 +572,13 @@ function mapGeminiError(err: unknown): { status: number; message: string } {
       message: 'Limite de requisições da API Gemini atingido no momento. Aguarde alguns instantes e tente novamente.',
     };
   }
+  if (msg.includes('UNAVAILABLE') || msg.includes('503') || msg.includes('high demand')) {
+    return {
+      status: 503,
+      message:
+        'A inteligência Blubeck recebeu um pico momentâneo de acessos nos servidores da Google. Aguarde alguns segundos e clique em enviar novamente.',
+    };
+  }
   return {
     status: 500,
     message: `Erro ao consultar a inteligência Blubeck: ${msg}`,
@@ -589,18 +596,23 @@ async function generateResilientContent(params: {
 }) {
   const fallbackModel: FastCapableModel =
     params.primaryModel === 'gemini-3.1-flash-lite' ? 'gemini-4-hydrogen' : 'gemini-3.1-flash-lite';
-  const attempts: Array<{ model: FastCapableModel; ms: number }> = process.env.VERCEL
+  const attempts: Array<{ model: FastCapableModel; ms: number; delayBeforeMs: number }> = process.env.VERCEL
     ? [
-        { model: params.primaryModel, ms: params.timeoutMs ?? 6500 },
-        { model: fallbackModel, ms: 6500 },
+        { model: params.primaryModel, ms: params.timeoutMs ?? 5500, delayBeforeMs: 0 },
+        { model: fallbackModel, ms: 5500, delayBeforeMs: 250 },
+        { model: 'gemini-3.1-flash-lite', ms: 5000, delayBeforeMs: 450 },
       ]
     : [
-        { model: params.primaryModel, ms: params.timeoutMs ?? 12000 },
-        { model: fallbackModel, ms: 15000 },
+        { model: params.primaryModel, ms: params.timeoutMs ?? 10000, delayBeforeMs: 0 },
+        { model: fallbackModel, ms: 12000, delayBeforeMs: 400 },
+        { model: 'gemini-3.1-flash-lite', ms: 12000, delayBeforeMs: 800 },
       ];
 
   let lastError: unknown;
   for (const attempt of attempts) {
+    if (attempt.delayBeforeMs > 0) {
+      await new Promise((r) => setTimeout(r, attempt.delayBeforeMs));
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const callPromise = params.ai.models.generateContent({
@@ -624,7 +636,7 @@ async function generateResilientContent(params: {
       if (msg === 'GEMINI_API_KEY_MISSING' || msg.includes('API_KEY_INVALID') || msg.includes('403')) {
         throw err;
       }
-      // Retry with fallback model on timeout, 503 UNAVAILABLE, or 429 rate-limit
+      // Retry with backoff and fallback model on 503 UNAVAILABLE, 429 rate-limit, or timeout
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -1605,8 +1617,9 @@ export function createApp() {
       }
 
       const ai = getGeminiClient();
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const { response } = await generateResilientContent({
+        ai,
+        primaryModel: 'gemini-3.1-flash-lite',
         contents: `Analise o pedido/perfil do cliente e sugira as melhores opções de pesquisa terapêutica/psicológica (incluindo psicologia negra/afrocentrada e psicologia convencional avançada quando aplicável) e uma ideia de página web para gerar para ele:\n\nDemanda do cliente: ${clientNeed.trim()}`,
         config: {
           responseMimeType: 'application/json',
@@ -1628,7 +1641,6 @@ export function createApp() {
               recommendedSitePrompt: { type: Type.STRING },
             },
           },
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         },
       });
 
@@ -1681,15 +1693,13 @@ export function createApp() {
       }
 
       const ai = getGeminiClient();
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const { response } = await generateResilientContent({
+        ai,
+        primaryModel: 'gemini-3.1-flash-lite',
         contents: `Explique no estilo de um terminal técnico objetivo (em português brasileiro, 4 a 7 linhas) o funcionamento legítimo, defensivo e educacional do seguinte módulo/comando de diagnóstico:
 Título: ${moduleTitle}
 Categoria: ${typeof moduleCategory === 'string' ? moduleCategory : 'Diagnóstico de Rede'}
 Entrada: ${typeof commandInput === 'string' ? commandInput : 'N/A'}`,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
       });
 
       res.json({ explanation: response.text ?? '' });
@@ -1730,8 +1740,9 @@ Entrada: ${typeof commandInput === 'string' ? commandInput : 'N/A'}`,
           : 'landing';
 
       const ai = getGeminiClient();
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const { response } = await generateResilientContent({
+        ai,
+        primaryModel: 'gemini-3.1-flash-lite',
         contents: `Crie a estrutura completa em português brasileiro para o seguinte projeto do tipo "${resolvedTemplate}":\n\n"${prompt.trim()}"\n\nSe for painel de gerenciamento (management_panel), inclua 3 módulos operacionais objetivos nas seções (ex: Cadastro e Login de Equipe/Clientes, Controle Diário/Estoque e Relatórios/Caixa). Se for loja (ecommerce_store), crie de 3 a 6 produtos realistas com preço em centavos (priceCents). Se for documento de receita (prescription_doc) ou recibo de compra e venda (sales_receipt), preencha issuerName e defaultInstructions detalhadas.`,
         config: {
           responseMimeType: 'application/json',
@@ -1772,7 +1783,6 @@ Entrada: ${typeof commandInput === 'string' ? commandInput : 'N/A'}`,
               footerText: { type: Type.STRING },
             },
           },
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         },
       });
 

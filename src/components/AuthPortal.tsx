@@ -1,8 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { signInWithPopup } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import {
   ArrowLeft,
+  Building2,
+  ChevronLeft,
+  ChevronRight,
   ExternalLink,
   Film,
   ImagePlus,
@@ -10,6 +13,7 @@ import {
   Lock,
   Palette,
   RefreshCw,
+  Search,
   Send,
   ShieldCheck,
   Sparkles,
@@ -18,6 +22,12 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import {
+  MANAGEMENT_SECTORS,
+  searchManagementOptions,
+  TOTAL_BASIC_MANAGEMENT_OPTIONS,
+  TOTAL_MANAGEMENT_OPTIONS,
+} from '../data/managementCatalog';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
 import { safeParseJson } from '../lib/safeJson';
 import {
@@ -105,6 +115,32 @@ const QUICK_PROMPTS: Array<{ label: string; prompt: string; mode: ActionMode; li
     mode: 'generate_link',
     linkKind: 'signup',
   },
+  {
+    label: 'Loja Compra & Venda',
+    prompt: 'Crie uma loja online moderna com produtos em estoque, carrinho e recibo automático',
+    mode: 'generate_link',
+    linkKind: 'ecommerce_store',
+  },
+  {
+    label: 'Clínica & Terapia',
+    prompt: 'Crie uma página profissional de psicologia clínica e acolhimento com agendamento online',
+    mode: 'generate_link',
+    linkKind: 'therapy',
+  },
+];
+
+const PUBLIC_LINK_KIND_OPTIONS: Array<{ value: LinkKind; label: string }> = [
+  { value: 'management_panel', label: 'Painel de Gerenciamento + Login' },
+  { value: 'signup', label: 'Cadastro / Formulário' },
+  { value: 'ecommerce_store', label: 'Loja (Compra & Venda)' },
+  { value: 'event_signup', label: 'Cadastro para Evento' },
+  { value: 'church_ministry', label: 'Igreja & Ministério' },
+  { value: 'therapy', label: 'Clínica / Terapia' },
+  { value: 'prescription_doc', label: 'Documento de Receita' },
+  { value: 'sales_receipt', label: 'Recibo Compra e Venda' },
+  { value: 'auth_portal', label: 'App com Login e Registro' },
+  { value: 'portfolio', label: 'Portfólio & Artes' },
+  { value: 'article', label: 'Artigo / Texto Completo' },
 ];
 
 export const AuthPortal: React.FC<AuthPortalProps> = ({ onAuthenticated }) => {
@@ -120,8 +156,18 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ onAuthenticated }) => {
   const [publicSending, setPublicSending] = useState(false);
   const [publicError, setPublicError] = useState('');
   const [advancedHint, setAdvancedHint] = useState(false);
+  const [showMgmtBar, setShowMgmtBar] = useState(true);
+  const [mgmtSearch, setMgmtSearch] = useState('');
+  const [mgmtSector, setMgmtSector] = useState('Todos');
+  const [mgmtPage, setMgmtPage] = useState(0);
   const publicChatEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const mgmtCatalogPage = useMemo(
+    () => searchManagementOptions(mgmtSearch, mgmtSector, 'basic', mgmtPage, 20),
+    [mgmtSearch, mgmtSector, mgmtPage]
+  );
+  const mgmtTotalPages = Math.max(1, Math.ceil(mgmtCatalogPage.totalMatches / 20));
 
   // Login state (Access Screen)
   const [loginEmail, setLoginEmail] = useState('');
@@ -816,22 +862,26 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ onAuthenticated }) => {
               ))}
 
               {publicMessages.length === 1 && (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2">
-                  {QUICK_PROMPTS.map((item) => (
-                    <button
-                      key={item.label}
-                      type="button"
-                      onClick={() => {
-                        setActionMode(item.mode);
-                        if (item.linkKind) setLinkKind(item.linkKind);
-                        void sendPublicPrompt(item.prompt, item.mode, item.linkKind);
-                      }}
-                      className="text-left p-3 rounded-lg bg-[#07090E] hover:bg-slate-800/70 border border-slate-800 transition-colors space-y-1"
-                    >
-                      <div className="text-xs font-semibold text-cyan-300">{item.label}</div>
-                      <div className="text-[11px] text-slate-400 line-clamp-2">{item.prompt}</div>
-                    </button>
-                  ))}
+                <div className="pt-2">
+                  <div className="flex items-stretch gap-2.5 overflow-x-auto pb-2 blubeck-scroll-bar">
+                    {QUICK_PROMPTS.map((item) => (
+                      <button
+                        key={item.label}
+                        type="button"
+                        onClick={() => {
+                          setActionMode(item.mode);
+                          if (item.linkKind) setLinkKind(item.linkKind);
+                          void sendPublicPrompt(item.prompt, item.mode, item.linkKind);
+                        }}
+                        className="min-w-[215px] max-w-[235px] shrink-0 text-left p-3 rounded-lg bg-[#07090E] hover:bg-slate-800/70 border border-slate-800 transition-colors space-y-1"
+                      >
+                        <div className="text-xs font-semibold text-cyan-300 whitespace-nowrap truncate">
+                          {item.label}
+                        </div>
+                        <div className="text-[11px] text-slate-400 line-clamp-2">{item.prompt}</div>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -853,15 +903,159 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ onAuthenticated }) => {
 
             {/* Action Toolbar + Attachment Preview + Prompt Input */}
             <div className="p-4 border-t border-slate-800 bg-[#0A0F18] space-y-3">
+              {/* 10,000 Management Options (Payments, Events, Inventory, Event DB) inside scrollable bar */}
+              <div className="rounded-lg bg-[#07090E] border border-slate-800 p-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Building2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                    <span className="text-[11px] font-semibold text-white truncate">
+                      Gerenciamento: Pagamento, Cadastro de Evento, Estoque & Banco de Dados
+                    </span>
+                    <span className="text-[10px] font-mono text-cyan-400 whitespace-nowrap">
+                      ({TOTAL_BASIC_MANAGEMENT_OPTIONS.toLocaleString('pt-BR')} Básico /{' '}
+                      {TOTAL_MANAGEMENT_OPTIONS.toLocaleString('pt-BR')} Total)
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => openAccessScreen(true)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium rounded bg-amber-500/10 border border-amber-500/30 text-amber-300 hover:bg-amber-500/20 whitespace-nowrap"
+                    >
+                      <Lock className="w-2.5 h-2.5" />
+                      <span>Liberar 10k Avançado</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowMgmtBar((v) => !v)}
+                      className="px-2 py-0.5 text-[10px] rounded bg-slate-800 text-slate-300 hover:text-white whitespace-nowrap"
+                    >
+                      {showMgmtBar ? 'Recolher' : 'Expandir Opções'}
+                    </button>
+                  </div>
+                </div>
+
+                {showMgmtBar && (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="relative flex-1 min-w-[180px]">
+                        <Search className="w-3 h-3 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={mgmtSearch}
+                          onChange={(e) => {
+                            setMgmtSearch(e.target.value);
+                            setMgmtPage(0);
+                          }}
+                          placeholder="Buscar nas 10 mil opções: pagamento, evento, estoque, banco de dados..."
+                          className="w-full pl-7 pr-2.5 py-1 text-[11px] bg-[#0E131D] border border-slate-800 rounded-md text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
+                        />
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={mgmtPage === 0}
+                          onClick={() => setMgmtPage((p) => Math.max(0, p - 1))}
+                          className="p-1 rounded bg-[#0E131D] border border-slate-800 text-slate-300 disabled:opacity-40 hover:text-white"
+                          title="Página anterior"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="text-[10px] font-mono text-slate-400 px-1 whitespace-nowrap">
+                          Pág. {mgmtPage + 1}/{mgmtTotalPages} · {mgmtCatalogPage.totalMatches.toLocaleString('pt-BR')}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={mgmtPage + 1 >= mgmtTotalPages}
+                          onClick={() => setMgmtPage((p) => Math.min(mgmtTotalPages - 1, p + 1))}
+                          className="p-1 rounded bg-[#0E131D] border border-slate-800 text-slate-300 disabled:opacity-40 hover:text-white"
+                          title="Próxima página"
+                        >
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Sector chips scrollable bar */}
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-1 blubeck-scroll-bar">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMgmtSector('Todos');
+                          setMgmtPage(0);
+                        }}
+                        className={`px-2.5 py-1 text-[10px] font-medium rounded-md border whitespace-nowrap shrink-0 transition-colors ${
+                          mgmtSector === 'Todos'
+                            ? 'bg-cyan-500 text-slate-950 border-cyan-400 font-semibold'
+                            : 'bg-[#0E131D] border-slate-800 text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        Todos ({TOTAL_BASIC_MANAGEMENT_OPTIONS.toLocaleString('pt-BR')})
+                      </button>
+                      {MANAGEMENT_SECTORS.map((sec) => (
+                        <button
+                          key={sec}
+                          type="button"
+                          onClick={() => {
+                            setMgmtSector(sec);
+                            setMgmtPage(0);
+                          }}
+                          className={`px-2.5 py-1 text-[10px] font-medium rounded-md border whitespace-nowrap shrink-0 transition-colors ${
+                            mgmtSector === sec
+                              ? 'bg-cyan-500 text-slate-950 border-cyan-400 font-semibold'
+                              : 'bg-[#0E131D] border-slate-800 text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          {sec}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Scrollable bar of management option cards inside the chat box */}
+                    <div className="flex items-stretch gap-2 overflow-x-auto pb-1.5 blubeck-scroll-bar">
+                      {mgmtCatalogPage.items.map((opt) => (
+                        <div
+                          key={opt.id}
+                          className="min-w-[235px] max-w-[250px] shrink-0 p-2.5 rounded-lg bg-[#0E131D] border border-slate-800 hover:border-cyan-500/50 transition-colors flex flex-col justify-between gap-2"
+                        >
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
+                              <span className="text-cyan-400 font-semibold">{opt.code}</span>
+                              <span className="text-slate-500 truncate">{opt.suggestedSubdomain}</span>
+                            </div>
+                            <div className="text-[11px] font-semibold text-slate-100 line-clamp-2 leading-snug">
+                              {opt.panelType}
+                            </div>
+                            <div className="text-[10px] text-slate-400 truncate">{opt.sector}</div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={publicSending}
+                            onClick={() => {
+                              setActionMode('generate_link');
+                              setLinkKind(opt.recommendedLinkKind);
+                              void sendPublicPrompt(opt.prompt, 'generate_link', opt.recommendedLinkKind);
+                            }}
+                            className="w-full py-1 px-2 rounded bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-[10px] font-semibold transition-colors disabled:opacity-40"
+                          >
+                            Operar com IA
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+
               {/* Action Mode Selector inside horizontal scrollable bar */}
-              <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              <div className="flex items-center gap-2 overflow-x-auto p-1.5 rounded-lg bg-[#07090E] border border-slate-800 blubeck-scroll-bar">
                 <button
                   type="button"
                   onClick={() => setActionMode('chat')}
                   className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                     actionMode === 'chat'
                       ? 'bg-cyan-500/20 border-cyan-500 text-cyan-300'
-                      : 'bg-[#07090E] border-slate-800 text-slate-400 hover:text-white'
+                      : 'bg-[#0E131D] border-slate-800 text-slate-400 hover:text-white'
                   }`}
                 >
                   Conversa / Texto
@@ -872,7 +1066,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ onAuthenticated }) => {
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                     actionMode === 'art'
                       ? 'bg-cyan-500/20 border-cyan-500 text-cyan-300'
-                      : 'bg-[#07090E] border-slate-800 text-slate-400 hover:text-white'
+                      : 'bg-[#0E131D] border-slate-800 text-slate-400 hover:text-white'
                   }`}
                 >
                   <Palette className="w-3.5 h-3.5" />
@@ -884,7 +1078,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ onAuthenticated }) => {
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                     actionMode === 'photo_edit'
                       ? 'bg-cyan-500/20 border-cyan-500 text-cyan-300'
-                      : 'bg-[#07090E] border-slate-800 text-slate-400 hover:text-white'
+                      : 'bg-[#0E131D] border-slate-800 text-slate-400 hover:text-white'
                   }`}
                 >
                   <Wand2 className="w-3.5 h-3.5" />
@@ -896,7 +1090,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ onAuthenticated }) => {
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                     actionMode === 'video_edit'
                       ? 'bg-cyan-500/20 border-cyan-500 text-cyan-300'
-                      : 'bg-[#07090E] border-slate-800 text-slate-400 hover:text-white'
+                      : 'bg-[#0E131D] border-slate-800 text-slate-400 hover:text-white'
                   }`}
                 >
                   <Film className="w-3.5 h-3.5" />
@@ -908,33 +1102,32 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ onAuthenticated }) => {
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                     actionMode === 'generate_link'
                       ? 'bg-cyan-500/20 border-cyan-500 text-cyan-300'
-                      : 'bg-[#07090E] border-slate-800 text-slate-400 hover:text-white'
+                      : 'bg-[#0E131D] border-slate-800 text-slate-400 hover:text-white'
                   }`}
                 >
                   <Link2 className="w-3.5 h-3.5" />
                   <span>Gerar Link (Subdomínio)</span>
                 </button>
-
-                {actionMode === 'generate_link' && (
-                  <select
-                    value={linkKind}
-                    onChange={(e) => setLinkKind(e.target.value as LinkKind)}
-                    className="px-2.5 py-1.5 text-xs bg-[#07090E] border border-cyan-500/40 rounded-lg text-slate-100 focus:outline-none"
-                  >
-                    <option value="management_panel">Painel de Gerenciamento + Login</option>
-                    <option value="signup">Cadastro / Formulário</option>
-                    <option value="ecommerce_store">Loja (Compra & Venda)</option>
-                    <option value="event_signup">Cadastro para Evento</option>
-                    <option value="church_ministry">Igreja & Ministério</option>
-                    <option value="therapy">Clínica / Terapia</option>
-                    <option value="prescription_doc">Documento de Receita</option>
-                    <option value="sales_receipt">Recibo Compra e Venda</option>
-                    <option value="auth_portal">App com Login e Registro</option>
-                    <option value="portfolio">Portfólio & Artes</option>
-                    <option value="article">Artigo / Texto Completo</option>
-                  </select>
-                )}
               </div>
+
+              {actionMode === 'generate_link' && (
+                <div className="flex items-center gap-1.5 overflow-x-auto p-1.5 rounded-lg bg-[#07090E] border border-cyan-500/30 blubeck-scroll-bar">
+                  {PUBLIC_LINK_KIND_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setLinkKind(opt.value)}
+                      className={`px-2.5 py-1 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+                        linkKind === opt.value
+                          ? 'bg-cyan-500 text-slate-950 border-cyan-400 font-semibold'
+                          : 'bg-[#0E131D] border-slate-800 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               {attachment && (
                 <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-[#07090E] border border-cyan-500/40">

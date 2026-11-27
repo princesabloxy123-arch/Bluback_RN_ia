@@ -10,7 +10,7 @@
   },
   "rewrites": [
     {
-      "source": "/api/(?!index(?:/|$))(.*)",
+      "source": "/api/(.*)",
       "destination": "/api/index?__vpath=/api/$1"
     },
     {

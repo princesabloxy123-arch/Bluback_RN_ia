@@ -7,6 +7,7 @@ import { BlubeckChat } from './components/BlubeckChat';
 import { BrandMark } from './components/BrandMark';
 import { DetectiveTerminal } from './components/DetectiveTerminal';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { FloatingRoamingBrain } from './components/NeuralBrainCanvas';
 import { SiteBuilder, SiteBuilderDraft } from './components/SiteBuilder';
 import { auth, testFirestoreConnection } from './lib/firebase';
 import { AuthUser } from './types/app';
@@ -73,6 +74,7 @@ export default function App() {
 
   return (
     <ErrorBoundary>
+      <FloatingRoamingBrain />
       {!user ? (
         <AuthPortal onAuthenticated={(authedUser) => setUser(authedUser)} />
       ) : (

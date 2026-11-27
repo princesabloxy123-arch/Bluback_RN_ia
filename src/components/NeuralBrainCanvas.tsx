@@ -5,6 +5,7 @@ interface NeuralBrainCanvasProps {
   activityBoost?: boolean;
   compact?: boolean;
   transparentBg?: boolean;
+  floatDrift?: boolean;
 }
 
 interface NeuronNode {
@@ -78,6 +79,7 @@ export const NeuralBrainCanvas: React.FC<NeuralBrainCanvasProps> = ({
   activityBoost = false,
   compact = false,
   transparentBg = false,
+  floatDrift = false,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const boostRef = useRef<boolean>(activityBoost);
@@ -189,19 +191,23 @@ export const NeuralBrainCanvas: React.FC<NeuralBrainCanvasProps> = ({
       tick += isBoosted ? 0.032 : 0.018;
       ctx.clearRect(0, 0, width, height);
 
-      const cx = width * 0.5;
-      const cy = height * 0.5;
-      const scale = Math.min(width, height) * (compact ? 0.45 : 0.47);
+      const driftAmpX = prefersReduced ? 0 : floatDrift ? width * 0.08 : width * 0.018;
+      const driftAmpY = prefersReduced ? 0 : floatDrift ? height * 0.08 : height * 0.022;
+      const cx = width * 0.5 + Math.sin(tick * 0.42) * driftAmpX;
+      const cy = height * 0.5 + Math.cos(tick * 0.34) * driftAmpY;
+      const scale = Math.min(width, height) * (compact ? 0.45 : floatDrift ? 0.43 : 0.47);
 
       const toScreenX = (nx: number) => cx + nx * scale;
       const toScreenY = (ny: number) => cy + ny * scale;
 
-      const bgGrad = ctx.createRadialGradient(cx, cy, scale * 0.08, cx, cy, scale * 1.18);
-      bgGrad.addColorStop(0, isBoosted ? 'rgba(6, 182, 212, 0.26)' : 'rgba(6, 182, 212, 0.14)');
-      bgGrad.addColorStop(0.55, isBoosted ? 'rgba(37, 99, 235, 0.12)' : 'rgba(37, 99, 235, 0.06)');
-      bgGrad.addColorStop(1, 'rgba(7, 9, 14, 0)');
-      ctx.fillStyle = bgGrad;
-      ctx.fillRect(0, 0, width, height);
+      if (!transparentBg) {
+        const bgGrad = ctx.createRadialGradient(cx, cy, scale * 0.08, cx, cy, scale * 1.18);
+        bgGrad.addColorStop(0, isBoosted ? 'rgba(6, 182, 212, 0.26)' : 'rgba(6, 182, 212, 0.14)');
+        bgGrad.addColorStop(0.55, isBoosted ? 'rgba(37, 99, 235, 0.12)' : 'rgba(37, 99, 235, 0.06)');
+        bgGrad.addColorStop(1, 'rgba(7, 9, 14, 0)');
+        ctx.fillStyle = bgGrad;
+        ctx.fillRect(0, 0, width, height);
+      }
 
       // Brain outer contour
       ctx.save();
@@ -384,7 +390,7 @@ export const NeuralBrainCanvas: React.FC<NeuralBrainCanvasProps> = ({
       cancelAnimationFrame(animFrame);
       window.removeEventListener('resize', handleResize);
     };
-  }, [compact]);
+  }, [compact, transparentBg, floatDrift]);
 
   return (
     <div
@@ -431,7 +437,7 @@ export const BrainProcessingStage: React.FC<BrainProcessingStageProps> = ({
     >
       <div className="w-full max-w-2xl flex flex-col items-center justify-center gap-4">
         <div className="w-full h-[52vh] min-h-[280px] max-h-[520px]">
-          <NeuralBrainCanvas activityBoost transparentBg />
+          <NeuralBrainCanvas activityBoost transparentBg floatDrift />
         </div>
         <div className="text-center space-y-1 px-4">
           <div className="text-sm font-semibold text-cyan-300">{label}</div>
@@ -445,4 +451,80 @@ export const BrainProcessingStage: React.FC<BrainProcessingStageProps> = ({
     return createPortal(overlay, document.body);
   }
   return overlay;
+};
+
+export const FloatingRoamingBrain: React.FC = () => {
+  const floaterRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = floaterRef.current;
+    if (!el || typeof window === 'undefined') return;
+
+    const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced) {
+      el.style.transform = 'translate3d(24px, 84px, 0)';
+      return;
+    }
+
+    let rafId = 0;
+    let x = Math.max(24, window.innerWidth * 0.14);
+    let y = Math.max(84, window.innerHeight * 0.22);
+    // Slow organic wandering velocity (pixels per frame)
+    let vx = 0.42;
+    let vy = 0.31;
+    let phase = 0;
+
+    const step = () => {
+      phase += 0.008;
+      const boxW = el.offsetWidth || 180;
+      const boxH = el.offsetHeight || 180;
+      const maxX = Math.max(20, window.innerWidth - boxW - 16);
+      const maxY = Math.max(76, window.innerHeight - boxH - 16);
+
+      x += vx + Math.sin(phase * 0.7) * 0.14;
+      y += vy + Math.cos(phase * 0.55) * 0.14;
+
+      if (x <= 12) {
+        x = 12;
+        vx = Math.abs(vx);
+      } else if (x >= maxX) {
+        x = maxX;
+        vx = -Math.abs(vx);
+      }
+
+      if (y <= 68) {
+        y = 68;
+        vy = Math.abs(vy);
+      } else if (y >= maxY) {
+        y = maxY;
+        vy = -Math.abs(vy);
+      }
+
+      const tilt = Math.sin(phase) * 4;
+      el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) rotate(${tilt.toFixed(2)}deg)`;
+      rafId = requestAnimationFrame(step);
+    };
+
+    rafId = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(rafId);
+  }, []);
+
+  const node = (
+    <div
+      aria-hidden="true"
+      className="fixed inset-0 z-30 pointer-events-none overflow-hidden select-none"
+    >
+      <div
+        ref={floaterRef}
+        className="w-36 h-36 sm:w-48 sm:h-48 opacity-60 drop-shadow-[0_0_24px_rgba(34,211,238,0.28)] will-change-transform"
+      >
+        <NeuralBrainCanvas compact transparentBg />
+      </div>
+    </div>
+  );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(node, document.body);
+  }
+  return node;
 };

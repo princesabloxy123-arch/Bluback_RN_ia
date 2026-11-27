@@ -170,6 +170,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ onAuthenticated }) => {
   const mgmtTotalPages = Math.max(1, Math.ceil(mgmtCatalogPage.totalMatches / 20));
 
   // Login state (Access Screen)
+  const [loginMode, setLoginMode] = useState<'user' | 'master'>('user');
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginTerms, setLoginTerms] = useState(false);
@@ -177,6 +178,14 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ onAuthenticated }) => {
   const [loginCaptchaAnswer, setLoginCaptchaAnswer] = useState('');
   const [loginError, setLoginError] = useState('');
   const [loginLoading, setLoginLoading] = useState(false);
+
+  // Master / Admin Login state (Access Screen)
+  const [masterAuthOption, setMasterAuthOption] = useState<'master' | 'admin'>('master');
+  const [masterPasscode, setMasterPasscode] = useState('');
+  const [hasMasterSecret, setHasMasterSecret] = useState(false);
+  const [hasAdminSecret, setHasAdminSecret] = useState(false);
+  const [masterError, setMasterError] = useState('');
+  const [masterLoading, setMasterLoading] = useState(false);
 
   // Signup (Cadastro) state (Access Screen)
   const [regName, setRegName] = useState('');
@@ -210,10 +219,26 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ onAuthenticated }) => {
     }
   }, []);
 
+  const fetchAdminStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/admin/status');
+      if (!res.ok) return;
+      const data = await safeParseJson<{
+        hasAdminSecret?: boolean;
+        hasMasterSecret?: boolean;
+      }>(res);
+      setHasAdminSecret(Boolean(data.hasAdminSecret));
+      setHasMasterSecret(Boolean(data.hasMasterSecret));
+    } catch {
+      // Ignore transient errors
+    }
+  }, []);
+
   useEffect(() => {
     void fetchCaptcha('login');
     void fetchCaptcha('register');
-  }, [fetchCaptcha]);
+    void fetchAdminStatus();
+  }, [fetchCaptcha, fetchAdminStatus]);
 
   useEffect(() => {
     publicChatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -569,6 +594,70 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ onAuthenticated }) => {
       await fetchCaptcha('login');
     } finally {
       setLoginLoading(false);
+      setBrainBoost(false);
+    }
+  };
+
+  const handleMasterLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMasterError('');
+    const cleanPass = masterPasscode.trim();
+    if (cleanPass.length < 6) {
+      setMasterError('A senha Master deve ter no mínimo 6 caracteres.');
+      return;
+    }
+
+    const isConfigured = masterAuthOption === 'master' ? hasMasterSecret : hasAdminSecret;
+    setMasterLoading(true);
+    setBrainBoost(true);
+    try {
+      const endpoint = isConfigured ? '/api/admin/login' : '/api/admin/claim';
+      const payload = isConfigured
+        ? { passcode: cleanPass, authOption: masterAuthOption }
+        : masterAuthOption === 'master'
+          ? { masterPasscode: cleanPass }
+          : { passcode: cleanPass };
+
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await safeParseJson<{
+        token?: string;
+        user?: {
+          uid: string;
+          displayName: string;
+          email: string;
+          role: 'admin';
+          provider: 'admin_passcode';
+        };
+      }>(res);
+
+      if (!res.ok || !data.token) {
+        setMasterError(data.error || 'Senha Master inválida.');
+        await fetchAdminStatus();
+        return;
+      }
+
+      if (masterAuthOption === 'master') setHasMasterSecret(true);
+      else setHasAdminSecret(true);
+      setMasterPasscode('');
+
+      onAuthenticated({
+        uid: data.user?.uid || 'local_admin',
+        displayName:
+          data.user?.displayName ||
+          (masterAuthOption === 'master' ? 'Administrador Master' : 'Administrador Blubeck'),
+        email: data.user?.email || 'princesabloxy123@gmail.com',
+        role: 'admin',
+        provider: 'admin_passcode',
+        token: data.token,
+      });
+    } catch {
+      setMasterError('Erro de conexão ao autenticar como Master.');
+    } finally {
+      setMasterLoading(false);
       setBrainBoost(false);
     }
   };
@@ -1241,106 +1330,221 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ onAuthenticated }) => {
                 <div>
                   <h2 className="font-display text-lg font-semibold text-white">Entrar no Blubeck</h2>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Acesse com Google ou com o e-mail e senha liberados.
+                    {loginMode === 'master'
+                      ? 'Acesso direto de Administrador Master para gerenciar toda a plataforma.'
+                      : 'Acesse com Google, e-mail liberado ou entre no Acesso Master.'}
                   </p>
                 </div>
                 <ShieldCheck className="w-5 h-5 text-cyan-400 shrink-0" />
               </div>
 
-              {loginError && (
-                <div className="p-3 rounded-lg bg-rose-950/50 border border-rose-800/80 text-xs text-rose-200">
-                  {loginError}
-                </div>
-              )}
+              <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#07090E] border border-slate-800 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoginMode('user');
+                    setMasterError('');
+                  }}
+                  className={`px-3 py-2 text-xs font-medium rounded-md transition-colors ${
+                    loginMode === 'user'
+                      ? 'bg-cyan-500 text-slate-950 font-semibold'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  E-mail / Google
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoginMode('master');
+                    setLoginError('');
+                    void fetchAdminStatus();
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md transition-colors ${
+                    loginMode === 'master'
+                      ? 'bg-cyan-500 text-slate-950 font-semibold'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>Acesso Master</span>
+                </button>
+              </div>
 
-              <form onSubmit={handleEmailLogin} className="space-y-3.5">
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">E-mail</label>
-                  <input
-                    type="email"
-                    required
-                    value={loginEmail}
-                    onChange={(e) => setLoginEmail(e.target.value)}
-                    placeholder="voce@exemplo.com"
-                    className="w-full px-3 py-2 text-sm bg-[#07090E] border border-slate-800 rounded-lg text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
-                  />
-                </div>
+              {loginMode === 'master' ? (
+                <form onSubmit={handleMasterLogin} className="space-y-3.5">
+                  {masterError && (
+                    <div className="p-3 rounded-lg bg-rose-950/50 border border-rose-800/80 text-xs text-rose-200">
+                      {masterError}
+                    </div>
+                  )}
 
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">Senha</label>
-                  <input
-                    type="password"
-                    required
-                    value={loginPassword}
-                    onChange={(e) => setLoginPassword(e.target.value)}
-                    placeholder="••••••••"
-                    className="w-full px-3 py-2 text-sm bg-[#07090E] border border-slate-800 rounded-lg text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
-                  />
-                </div>
-
-                <div className="p-2.5 rounded-lg bg-[#07090E] border border-slate-800 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-mono text-cyan-300">
-                      CAPTCHA: {loginCaptcha ? loginCaptcha.question : 'Carregando...'}
-                    </span>
+                  <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#07090E] border border-slate-800 rounded-lg">
                     <button
                       type="button"
-                      onClick={() => void fetchCaptcha('login')}
-                      className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-white transition-colors"
+                      onClick={() => {
+                        setMasterAuthOption('master');
+                        setMasterError('');
+                      }}
+                      className={`px-2.5 py-1.5 text-[11px] font-medium rounded-md transition-colors ${
+                        masterAuthOption === 'master'
+                          ? 'bg-slate-800 text-cyan-300 border border-cyan-500/40 font-semibold'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
                     >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      <span>Trocar</span>
+                      Senha Master
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMasterAuthOption('admin');
+                        setMasterError('');
+                      }}
+                      className={`px-2.5 py-1.5 text-[11px] font-medium rounded-md transition-colors ${
+                        masterAuthOption === 'admin'
+                          ? 'bg-slate-800 text-cyan-300 border border-cyan-500/40 font-semibold'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Senha Admin
                     </button>
                   </div>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={loginCaptchaAnswer}
-                    onChange={(e) => setLoginCaptchaAnswer(e.target.value)}
-                    placeholder="Resultado numérico"
-                    className="w-full px-3 py-1.5 text-sm font-mono bg-[#0E131D] border border-slate-800 rounded-md text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
-                  />
-                </div>
 
-                <label className="flex items-start gap-2.5 text-xs text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={loginTerms}
-                    onChange={(e) => setLoginTerms(e.target.checked)}
-                    className="mt-0.5 accent-cyan-500 rounded"
-                  />
-                  <span>
-                    Li e aceito os{' '}
-                    <button
-                      type="button"
-                      onClick={() => setShowTermsModal(true)}
-                      className="text-cyan-400 underline hover:text-cyan-300"
-                    >
-                      Termos de Uso e Registro Transparente de Sessão
-                    </button>
-                    .
-                  </span>
-                </label>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1">
+                      {(masterAuthOption === 'master' ? hasMasterSecret : hasAdminSecret)
+                        ? masterAuthOption === 'master'
+                          ? 'Senha Master'
+                          : 'Senha do Administrador'
+                        : masterAuthOption === 'master'
+                          ? 'Definir Senha Master Inicial (mín. 6 caracteres)'
+                          : 'Definir Senha Admin Inicial (mín. 6 caracteres)'}
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      value={masterPasscode}
+                      onChange={(e) => setMasterPasscode(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full px-3 py-2 text-sm bg-[#07090E] border border-slate-800 rounded-lg text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+                    />
+                  </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
                   <button
                     type="submit"
-                    disabled={loginLoading}
-                    className="w-full py-2.5 px-4 text-sm font-semibold rounded-lg bg-cyan-500 text-slate-950 hover:bg-cyan-400 disabled:opacity-50 transition-colors whitespace-nowrap"
+                    disabled={masterLoading || masterPasscode.trim().length < 6}
+                    className="w-full py-2.5 px-4 text-sm font-semibold rounded-lg bg-cyan-500 text-slate-950 hover:bg-cyan-400 disabled:opacity-50 transition-colors"
                   >
-                    {loginLoading ? 'Autenticando...' : 'Entrar com E-mail'}
+                    {masterLoading
+                      ? 'Validando acesso...'
+                      : (masterAuthOption === 'master' ? hasMasterSecret : hasAdminSecret)
+                        ? masterAuthOption === 'master'
+                          ? 'Entrar como Administrador Master'
+                          : 'Entrar como Administrador'
+                        : masterAuthOption === 'master'
+                          ? 'Ativar Senha Master e Entrar'
+                          : 'Ativar Senha Admin e Entrar'}
                   </button>
+                </form>
+              ) : (
+                <>
+                  {loginError && (
+                    <div className="p-3 rounded-lg bg-rose-950/50 border border-rose-800/80 text-xs text-rose-200">
+                      {loginError}
+                    </div>
+                  )}
 
-                  <button
-                    type="button"
-                    disabled={loginLoading}
-                    onClick={() => void handleGoogleSignIn()}
-                    className="w-full py-2.5 px-4 text-sm font-medium rounded-lg bg-slate-800 text-slate-100 hover:bg-slate-700 border border-slate-700 disabled:opacity-50 transition-colors whitespace-nowrap"
-                  >
-                    Conectar com Google
-                  </button>
-                </div>
-              </form>
+                  <form onSubmit={handleEmailLogin} className="space-y-3.5">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300 mb-1">E-mail</label>
+                      <input
+                        type="email"
+                        required
+                        value={loginEmail}
+                        onChange={(e) => setLoginEmail(e.target.value)}
+                        placeholder="voce@exemplo.com"
+                        className="w-full px-3 py-2 text-sm bg-[#07090E] border border-slate-800 rounded-lg text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300 mb-1">Senha</label>
+                      <input
+                        type="password"
+                        required
+                        value={loginPassword}
+                        onChange={(e) => setLoginPassword(e.target.value)}
+                        placeholder="••••••••"
+                        className="w-full px-3 py-2 text-sm bg-[#07090E] border border-slate-800 rounded-lg text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+                      />
+                    </div>
+
+                    <div className="p-2.5 rounded-lg bg-[#07090E] border border-slate-800 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-mono text-cyan-300">
+                          CAPTCHA: {loginCaptcha ? loginCaptcha.question : 'Carregando...'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void fetchCaptcha('login')}
+                          className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-white transition-colors"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Trocar</span>
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={loginCaptchaAnswer}
+                        onChange={(e) => setLoginCaptchaAnswer(e.target.value)}
+                        placeholder="Resultado numérico"
+                        className="w-full px-3 py-1.5 text-sm font-mono bg-[#0E131D] border border-slate-800 rounded-md text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+                      />
+                    </div>
+
+                    <label className="flex items-start gap-2.5 text-xs text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={loginTerms}
+                        onChange={(e) => setLoginTerms(e.target.checked)}
+                        className="mt-0.5 accent-cyan-500 rounded"
+                      />
+                      <span>
+                        Li e aceito os{' '}
+                        <button
+                          type="button"
+                          onClick={() => setShowTermsModal(true)}
+                          className="text-cyan-400 underline hover:text-cyan-300"
+                        >
+                          Termos de Uso e Registro Transparente de Sessão
+                        </button>
+                        .
+                      </span>
+                    </label>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                      <button
+                        type="submit"
+                        disabled={loginLoading}
+                        className="w-full py-2.5 px-4 text-sm font-semibold rounded-lg bg-cyan-500 text-slate-950 hover:bg-cyan-400 disabled:opacity-50 transition-colors whitespace-nowrap"
+                      >
+                        {loginLoading ? 'Autenticando...' : 'Entrar com E-mail'}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={loginLoading}
+                        onClick={() => void handleGoogleSignIn()}
+                        className="w-full py-2.5 px-4 text-sm font-medium rounded-lg bg-slate-800 text-slate-100 hover:bg-slate-700 border border-slate-700 disabled:opacity-50 transition-colors whitespace-nowrap"
+                      >
+                        Conectar com Google
+                      </button>
+                    </div>
+                  </form>
+                </>
+              )}
             </div>
 
             {/* Cadastro Box */}

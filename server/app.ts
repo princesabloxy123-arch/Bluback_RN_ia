@@ -303,10 +303,26 @@ const userBillingByUid = new Map<string, UserBillingRecord>();
 const paymentRequestsById = new Map<string, ServerPaymentRequest>();
 const issuedAdvancedCodes = new Map<string, IssuedAdvancedPasscode>();
 const publicRateLimit = new Map<string, { count: number; resetAt: number }>();
+const adminAuthRateLimit = new Map<string, { count: number; resetAt: number }>();
 const publicIpLinksUsed = new Map<string, number>();
 
 let claimedAdminPasscodeHash: string | null = null;
 let claimedMasterPasscodeHash: string | null = null;
+
+function checkAdminAuthRateLimit(req: Request): boolean {
+  const ip = getClientIp(req);
+  const now = Date.now();
+  const entry = adminAuthRateLimit.get(ip);
+  if (!entry || now > entry.resetAt) {
+    adminAuthRateLimit.set(ip, { count: 1, resetAt: now + 5 * 60 * 1000 });
+    return true;
+  }
+  if (entry.count >= 20) {
+    return false;
+  }
+  entry.count += 1;
+  return true;
+}
 
 function sha256Hex(raw: string): string {
   return crypto.createHash('sha256').update(raw, 'utf8').digest('hex');
@@ -2474,90 +2490,137 @@ Entrada: ${typeof commandInput === 'string' ? commandInput : 'N/A'}`,
   });
 
   app.post('/api/admin/claim', (req, res) => {
+    if (!checkAdminAuthRateLimit(req)) {
+      res.status(429).json({ error: 'Muitas tentativas seguidas. Aguarde alguns minutos.' });
+      return;
+    }
+
     const envAdmin = process.env.ADMIN_PASSCODE?.trim();
     const envMaster = process.env.ADMIN_MASTER_PASSCODE?.trim();
-    if ((envAdmin || claimedAdminPasscodeHash) && (envMaster || claimedMasterPasscodeHash)) {
+    const hasAdmin = Boolean(envAdmin || claimedAdminPasscodeHash);
+    const hasMaster = Boolean(envMaster || claimedMasterPasscodeHash);
+
+    if (hasAdmin && hasMaster) {
       res.status(409).json({ error: 'As senhas administrativas já foram configuradas.' });
       return;
     }
 
     const { passcode, masterPasscode } = req.body ?? {};
-    const wantsPrimary = typeof passcode === 'string' && passcode.length > 0;
-    const wantsMaster = typeof masterPasscode === 'string' && masterPasscode.length > 0;
+    const wantsPrimary = typeof passcode === 'string' && passcode.trim().length > 0;
+    const wantsMaster = typeof masterPasscode === 'string' && masterPasscode.trim().length > 0;
 
     if (!wantsPrimary && !wantsMaster) {
       res.status(400).json({ error: 'Informe pelo menos uma senha administrativa (mín. 6 caracteres).' });
       return;
     }
-    if (wantsPrimary && (passcode.length < 6 || passcode.length > 128)) {
+    if (wantsPrimary && !wantsMaster && hasAdmin) {
+      res.status(409).json({ error: 'A senha do administrador já foi configurada. Use o login.' });
+      return;
+    }
+    if (wantsMaster && !wantsPrimary && hasMaster) {
+      res.status(409).json({ error: 'A senha Master já foi configurada. Use o login Master.' });
+      return;
+    }
+
+    const cleanPrimary = wantsPrimary ? passcode.trim() : '';
+    const cleanMaster = wantsMaster ? masterPasscode.trim() : '';
+
+    if (wantsPrimary && (cleanPrimary.length < 6 || cleanPrimary.length > 128)) {
       res.status(400).json({ error: 'A senha do administrador deve ter entre 6 e 128 caracteres.' });
       return;
     }
-    if (wantsMaster && (masterPasscode.length < 6 || masterPasscode.length > 128)) {
+    if (wantsMaster && (cleanMaster.length < 6 || cleanMaster.length > 128)) {
       res.status(400).json({ error: 'A senha Master deve ter entre 6 e 128 caracteres.' });
       return;
     }
 
-    if (wantsPrimary && !envAdmin && !claimedAdminPasscodeHash) {
-      claimedAdminPasscodeHash = hashPassword(passcode);
+    let claimedAny = false;
+    if (wantsPrimary && !hasAdmin) {
+      claimedAdminPasscodeHash = hashPassword(cleanPrimary);
+      claimedAny = true;
     }
-    if (wantsMaster && !envMaster && !claimedMasterPasscodeHash) {
-      claimedMasterPasscodeHash = hashPassword(masterPasscode);
+    if (wantsMaster && !hasMaster) {
+      claimedMasterPasscodeHash = hashPassword(cleanMaster);
+      claimedAny = true;
     }
 
-    const adminToken = createSessionToken({
+    if (!claimedAny) {
+      res.status(409).json({ error: 'A opção selecionada já está configurada neste servidor.' });
+      return;
+    }
+
+    const displayName = wantsMaster ? 'Administrador Master' : 'Administrador Blubeck';
+    const adminUser = {
       uid: 'local_admin',
-      email: 'admin@blubeck.local',
-      displayName: 'Administrador Blubeck',
-      role: 'admin',
-      provider: 'admin_passcode',
+      email: ADMIN_BOOTSTRAP_EMAIL,
+      displayName,
+      role: 'admin' as const,
+      provider: 'admin_passcode' as const,
+    };
+    const adminToken = createSessionToken({
+      ...adminUser,
       exp: Date.now() + 12 * 60 * 60 * 1000,
     });
-    res.json({ token: adminToken });
+    res.json({ token: adminToken, user: adminUser });
   });
 
   app.post('/api/admin/login', (req, res) => {
+    if (!checkAdminAuthRateLimit(req)) {
+      res.status(429).json({ error: 'Muitas tentativas de login administrativo. Aguarde alguns minutos.' });
+      return;
+    }
+
     const { passcode, authOption } = req.body ?? {};
-    if (typeof passcode !== 'string' || passcode.length === 0) {
+    if (typeof passcode !== 'string' || passcode.trim().length === 0) {
       res.status(400).json({ error: 'Informe a senha selecionada.' });
       return;
     }
+    const cleanPasscode = passcode.trim();
 
     let valid = false;
     if (authOption === 'master') {
       const envMaster = process.env.ADMIN_MASTER_PASSCODE?.trim();
       if (envMaster) {
-        const a = Buffer.from(passcode, 'utf8');
+        const a = Buffer.from(cleanPasscode, 'utf8');
         const b = Buffer.from(envMaster, 'utf8');
         valid = a.length === b.length && crypto.timingSafeEqual(a, b);
       } else if (claimedMasterPasscodeHash) {
-        valid = verifyPassword(passcode, claimedMasterPasscodeHash);
+        valid = verifyPassword(cleanPasscode, claimedMasterPasscodeHash);
       }
     } else {
       const envAdmin = process.env.ADMIN_PASSCODE?.trim();
       if (envAdmin) {
-        const a = Buffer.from(passcode, 'utf8');
+        const a = Buffer.from(cleanPasscode, 'utf8');
         const b = Buffer.from(envAdmin, 'utf8');
         valid = a.length === b.length && crypto.timingSafeEqual(a, b);
       } else if (claimedAdminPasscodeHash) {
-        valid = verifyPassword(passcode, claimedAdminPasscodeHash);
+        valid = verifyPassword(cleanPasscode, claimedAdminPasscodeHash);
       }
     }
 
     if (!valid) {
-      res.status(401).json({ error: 'Credencial administrativa inválida.' });
+      res.status(401).json({
+        error:
+          authOption === 'master'
+            ? 'Senha Master inválida ou ainda não configurada.'
+            : 'Credencial administrativa inválida.',
+      });
       return;
     }
 
-    const adminToken = createSessionToken({
+    const displayName = authOption === 'master' ? 'Administrador Master' : 'Administrador Blubeck';
+    const adminUser = {
       uid: 'local_admin',
-      email: 'admin@blubeck.local',
-      displayName: authOption === 'master' ? 'Administrador Master' : 'Administrador Blubeck',
-      role: 'admin',
-      provider: 'admin_passcode',
+      email: ADMIN_BOOTSTRAP_EMAIL,
+      displayName,
+      role: 'admin' as const,
+      provider: 'admin_passcode' as const,
+    };
+    const adminToken = createSessionToken({
+      ...adminUser,
       exp: Date.now() + 12 * 60 * 60 * 1000,
     });
-    res.json({ token: adminToken });
+    res.json({ token: adminToken, user: adminUser });
   });
 
   app.get('/api/admin/users', requireAuth, requireAdmin, (_req: AuthedRequest, res) => {

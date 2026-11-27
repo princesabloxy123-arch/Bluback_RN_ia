@@ -45,11 +45,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
   );
   const [hasAdminSecret, setHasAdminSecret] = useState<boolean>(true);
   const [hasMasterSecret, setHasMasterSecret] = useState<boolean>(false);
-  const [authOption, setAuthOption] = useState<'admin' | 'master'>('admin');
+  const [authOption, setAuthOption] = useState<'admin' | 'master'>('master');
   const [statusLoading, setStatusLoading] = useState(true);
 
   const [passcode, setPasscode] = useState('');
-  const [masterClaimPasscode, setMasterClaimPasscode] = useState('');
   const [authError, setAuthError] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
 
@@ -100,7 +99,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
         if (!active) return;
         setHasAdminSecret(data.hasAdminSecret);
         setHasMasterSecret(Boolean(data.hasMasterSecret));
-        if (!data.hasAdminSecret && data.hasMasterSecret) {
+        if (data.hasAdminSecret && !data.hasMasterSecret) {
+          setAuthOption('admin');
+        } else {
           setAuthOption('master');
         }
         if (data.isAdminCaller && !adminToken) {
@@ -478,41 +479,40 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
     }
   }, [adminToken, aiLoading, allUsers]);
 
-  const anySecretConfigured = hasAdminSecret || hasMasterSecret;
+  const selectedSecretConfigured = authOption === 'master' ? hasMasterSecret : hasAdminSecret;
 
   const handleAdminClaimOrLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
+    const cleanPass = passcode.trim();
+    if (cleanPass.length < 6) {
+      setAuthError('A senha deve ter no mínimo 6 caracteres.');
+      return;
+    }
+
     setAuthSubmitting(true);
     try {
-      const endpoint = anySecretConfigured ? '/api/admin/login' : '/api/admin/claim';
-      const payload = anySecretConfigured
-        ? { passcode, authOption }
-        : {
-            passcode: passcode.trim() || undefined,
-            masterPasscode: masterClaimPasscode.trim() || undefined,
-          };
+      const endpoint = selectedSecretConfigured ? '/api/admin/login' : '/api/admin/claim';
+      const payload = selectedSecretConfigured
+        ? { passcode: cleanPass, authOption }
+        : authOption === 'master'
+          ? { masterPasscode: cleanPass }
+          : { passcode: cleanPass };
 
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = (await res.json()) as { token?: string; error?: string };
+      const data = await safeParseJson<{ token?: string }>(res);
       if (!res.ok || !data.token) {
         setAuthError(data.error || 'Não foi possível validar o acesso administrativo.');
         return;
       }
       setAdminToken(data.token);
-      if (anySecretConfigured) {
-        if (authOption === 'master') setHasMasterSecret(true);
-        else setHasAdminSecret(true);
-      } else {
-        if (passcode.trim()) setHasAdminSecret(true);
-        if (masterClaimPasscode.trim()) setHasMasterSecret(true);
-      }
+      if (authOption === 'master') setHasMasterSecret(true);
+      else setHasAdminSecret(true);
       setPasscode('');
-      setMasterClaimPasscode('');
     } catch {
       setAuthError('Erro de conexão ao verificar senha administrativa.');
     } finally {
@@ -535,14 +535,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
           <ShieldAlert className="w-5 h-5 text-cyan-400 shrink-0" />
           <div>
             <h2 className="font-display text-lg font-semibold text-white">
-              {anySecretConfigured
+              {selectedSecretConfigured
                 ? 'Autenticação do Painel Administrativo'
-                : 'Configuração Inicial do Administrador'}
+                : authOption === 'master'
+                  ? 'Definir Senha Master Inicial'
+                  : 'Definir Senha do Administrador Inicial'}
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              {anySecretConfigured
-                ? 'Escolha uma das duas opções de senha abaixo para desbloquear o console administrativo.'
-                : 'Defina a Senha do Administrador e/ou a Senha Master para gerenciar cadastros e gerar senhas.'}
+              {selectedSecretConfigured
+                ? 'Digite a senha selecionada abaixo para desbloquear o console administrativo.'
+                : 'Defina sua senha agora (mín. 6 caracteres) para ativar e entrar no painel.'}
             </p>
           </div>
         </div>
@@ -553,99 +555,77 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
           </div>
         )}
 
-        {anySecretConfigured ? (
-          <form onSubmit={handleAdminClaimOrLogin} className="space-y-3.5">
-            <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#07090E] border border-slate-800 rounded-lg">
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthOption('admin');
-                  setAuthError('');
-                }}
-                className={`px-3 py-2 text-xs font-medium rounded-md transition-colors ${
-                  authOption === 'admin'
-                    ? 'bg-cyan-500 text-slate-950 font-semibold'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                Senha do Administrador
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthOption('master');
-                  setAuthError('');
-                }}
-                className={`px-3 py-2 text-xs font-medium rounded-md transition-colors ${
-                  authOption === 'master'
-                    ? 'bg-cyan-500 text-slate-950 font-semibold'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                Senha Master
-              </button>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                {authOption === 'master' ? 'Senha Master' : 'Senha do Administrador'}
-              </label>
-              <input
-                type="password"
-                required
-                minLength={6}
-                value={passcode}
-                onChange={(e) => setPasscode(e.target.value)}
-                placeholder="••••••••"
-                className="w-full px-3 py-2 text-sm bg-[#07090E] border border-slate-800 rounded-lg text-slate-100 focus:outline-none focus:border-cyan-500"
-              />
-            </div>
-
+        <form onSubmit={handleAdminClaimOrLogin} className="space-y-3.5">
+          <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#07090E] border border-slate-800 rounded-lg">
             <button
-              type="submit"
-              disabled={authSubmitting}
-              className="w-full py-2.5 px-4 text-sm font-semibold rounded-lg bg-cyan-500 text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
+              type="button"
+              onClick={() => {
+                setAuthOption('master');
+                setAuthError('');
+                setPasscode('');
+              }}
+              className={`px-3 py-2 text-xs font-medium rounded-md transition-colors ${
+                authOption === 'master'
+                  ? 'bg-cyan-500 text-slate-950 font-semibold'
+                  : 'text-slate-400 hover:text-white'
+              }`}
             >
-              {authSubmitting ? 'Verificando...' : 'Desbloquear Painel Admin'}
+              Senha Master
             </button>
-          </form>
-        ) : (
-          <form onSubmit={handleAdminClaimOrLogin} className="space-y-3.5">
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                Opção 1 · Senha do Administrador (mín. 6 caracteres)
-              </label>
-              <input
-                type="password"
-                minLength={6}
-                value={passcode}
-                onChange={(e) => setPasscode(e.target.value)}
-                placeholder="••••••••"
-                className="w-full px-3 py-2 text-sm bg-[#07090E] border border-slate-800 rounded-lg text-slate-100 focus:outline-none focus:border-cyan-500"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                Opção 2 · Senha Master (mín. 6 caracteres)
-              </label>
-              <input
-                type="password"
-                minLength={6}
-                value={masterClaimPasscode}
-                onChange={(e) => setMasterClaimPasscode(e.target.value)}
-                placeholder="••••••••"
-                className="w-full px-3 py-2 text-sm bg-[#07090E] border border-slate-800 rounded-lg text-slate-100 focus:outline-none focus:border-cyan-500"
-              />
-            </div>
             <button
-              type="submit"
-              disabled={authSubmitting || (!passcode.trim() && !masterClaimPasscode.trim())}
-              className="w-full py-2.5 px-4 text-sm font-semibold rounded-lg bg-cyan-500 text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
+              type="button"
+              onClick={() => {
+                setAuthOption('admin');
+                setAuthError('');
+                setPasscode('');
+              }}
+              className={`px-3 py-2 text-xs font-medium rounded-md transition-colors ${
+                authOption === 'admin'
+                  ? 'bg-cyan-500 text-slate-950 font-semibold'
+                  : 'text-slate-400 hover:text-white'
+              }`}
             >
-              {authSubmitting ? 'Configurando...' : 'Salvar Senhas e Abrir Painel'}
+              Senha do Administrador
             </button>
-          </form>
-        )}
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1">
+              {selectedSecretConfigured
+                ? authOption === 'master'
+                  ? 'Digite a Senha Master'
+                  : 'Digite a Senha do Administrador'
+                : authOption === 'master'
+                  ? 'Nova Senha Master (mín. 6 caracteres)'
+                  : 'Nova Senha do Administrador (mín. 6 caracteres)'}
+            </label>
+            <input
+              type="password"
+              required
+              minLength={6}
+              value={passcode}
+              onChange={(e) => setPasscode(e.target.value)}
+              placeholder="••••••••"
+              className="w-full px-3 py-2 text-sm bg-[#07090E] border border-slate-800 rounded-lg text-slate-100 focus:outline-none focus:border-cyan-500"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={authSubmitting || passcode.trim().length < 6}
+            className="w-full py-2.5 px-4 text-sm font-semibold rounded-lg bg-cyan-500 text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
+          >
+            {authSubmitting
+              ? 'Verificando...'
+              : selectedSecretConfigured
+                ? authOption === 'master'
+                  ? 'Entrar como Master'
+                  : 'Desbloquear Painel Admin'
+                : authOption === 'master'
+                  ? 'Salvar Senha Master e Entrar'
+                  : 'Salvar Senha Admin e Entrar'}
+          </button>
+        </form>
       </div>
     );
   }

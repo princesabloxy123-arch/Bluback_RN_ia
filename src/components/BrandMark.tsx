@@ -1,0 +1,40 @@
+import React from 'react';
+
+interface BrandMarkProps {
+  onClick?: () => void;
+}
+
+export const BrandMark: React.FC<BrandMarkProps> = ({ onClick }) => {
+  const content = (
+    <div className="flex flex-col items-start leading-tight text-left">
+      <span className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap">
+        Blubeck Neural AI
+      </span>
+      <div className="flex items-center gap-1.5 mt-0.5">
+        <span
+          aria-hidden="true"
+          className="inline-flex items-center justify-center w-4 h-4 rounded bg-gradient-to-br from-cyan-500 to-blue-600 text-[9px] font-extrabold tracking-tighter text-slate-950 shrink-0 shadow-sm"
+        >
+          RN
+        </span>
+        <span className="text-[11px] font-medium tracking-wide text-slate-400 whitespace-nowrap">
+          Administrador Raimundo Netto
+        </span>
+      </div>
+    </div>
+  );
+
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        className="shrink-0 focus:outline-none hover:opacity-90 transition-opacity"
+      >
+        {content}
+      </button>
+    );
+  }
+
+  return <div className="shrink-0">{content}</div>;
+};

@@ -1,0 +1,2785 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express, { Request, Response, NextFunction } from 'express';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { inspectPublicNumbering } from './phoneDirectory.ts';
+import {
+  renderGeneratedSiteHtml,
+  SiteTemplateType,
+  StoredSite,
+  StoreProductItem,
+} from './siteRenderer.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const ADMIN_BOOTSTRAP_EMAIL = 'princesabloxy123@gmail.com';
+const ADMIN_WHATSAPP_NUMBER = '5596981153517';
+const FREE_LINK_LIMIT = 3;
+const MONTHLY_PLAN_BRL = 100;
+const ADMIN_RECIPIENT_NAME = 'Raimundo Netto';
+const ADMIN_PIX_CPF = '330.048.558.44';
+
+function loadFirebaseApiKey(): string {
+  const candidates = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(__dirname, '..', 'firebase-applet-config.json'),
+    path.resolve(__dirname, 'firebase-applet-config.json'),
+  ];
+  for (const cfgPath of candidates) {
+    try {
+      if (fs.existsSync(cfgPath)) {
+        const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as { apiKey?: string };
+        if (raw.apiKey) return raw.apiKey;
+      }
+    } catch {
+      // Ignore malformed candidate
+    }
+  }
+  return '';
+}
+
+const firebaseApiKey = loadFirebaseApiKey();
+const SESSION_SECRET =
+  process.env.SESSION_SECRET?.trim() ||
+  crypto
+    .createHash('sha256')
+    .update(
+      `blubeck-neural:${process.env.GEMINI_API_KEY || ''}:${firebaseApiKey || 'default-seed-2026'}`
+    )
+    .digest('hex');
+
+function getGeminiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    throw new Error('GEMINI_API_KEY_MISSING');
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+function signHmac(payload: string): string {
+  return crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('hex');
+}
+
+function verifyHmac(payload: string, signature: string): boolean {
+  const expected = signHmac(payload);
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(signature, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyPassword(password: string, stored: string): boolean {
+  const [salt, hash] = stored.split(':');
+  if (!salt || !hash) return false;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const storedBuf = Buffer.from(hash, 'hex');
+  if (derived.length !== storedBuf.length) return false;
+  return crypto.timingSafeEqual(derived, storedBuf);
+}
+
+function createSessionToken(payloadObj: Record<string, unknown>): string {
+  const encoded = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url');
+  const sig = signHmac(encoded);
+  return `${encoded}.${sig}`;
+}
+
+function verifySessionToken(token: string): Record<string, unknown> | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  if (!verifyHmac(encoded, sig)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as Record<string, unknown>;
+    if (typeof parsed.exp === 'number' && Date.now() > parsed.exp) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function generateSignedAdvancedCode(): string {
+  const codeCore = crypto.randomBytes(3).toString('hex').toUpperCase();
+  const sig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(`adv:${codeCore}`)
+    .digest('hex')
+    .slice(0, 6)
+    .toUpperCase();
+  return `ADV-${codeCore}-${sig}`;
+}
+
+function verifySignedAdvancedCode(rawPassword: string): boolean {
+  const clean = rawPassword.trim().toUpperCase();
+  const match = /^ADV-([A-F0-9]{6})-([A-F0-9]{6})$/.exec(clean);
+  if (!match) return false;
+  const [, codeCore, providedSig] = match;
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(`adv:${codeCore}`)
+    .digest('hex')
+    .slice(0, 6)
+    .toUpperCase();
+  const a = Buffer.from(providedSig, 'utf8');
+  const b = Buffer.from(expectedSig, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function getClientIp(req: Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim().length > 0) {
+    return fwd.split(',')[0].trim().slice(0, 64);
+  }
+  const realIp = req.headers['x-real-ip'];
+  if (typeof realIp === 'string' && realIp.trim().length > 0) {
+    return realIp.trim().slice(0, 64);
+  }
+  return (req.socket?.remoteAddress || '127.0.0.1').slice(0, 64);
+}
+
+function getGeoRegionFromHeaders(req: Request): string {
+  const city = typeof req.headers['x-vercel-ip-city'] === 'string' ? decodeURIComponent(req.headers['x-vercel-ip-city']) : '';
+  const region = typeof req.headers['x-vercel-ip-country-region'] === 'string' ? req.headers['x-vercel-ip-country-region'] : '';
+  const country = typeof req.headers['x-vercel-ip-country'] === 'string' ? req.headers['x-vercel-ip-country'] : '';
+  const parts = [city, region, country].filter(Boolean);
+  if (parts.length > 0) return parts.join(', ').slice(0, 120);
+  return 'Sessão Web Verificada';
+}
+
+function parseDeviceSummary(ua: string | undefined): string {
+  if (!ua) return 'Navegador Web';
+  let os = 'Sistema Desktop';
+  if (/Android/i.test(ua)) os = 'Android';
+  else if (/iPhone|iPad|iPod/i.test(ua)) os = 'iOS';
+  else if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Mac OS X/i.test(ua)) os = 'macOS';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  let browser = 'Navegador';
+  if (/Edg\//i.test(ua)) browser = 'Edge';
+  else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) browser = 'Chrome';
+  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+  else if (/Safari\//i.test(ua) && !/Chrome/i.test(ua)) browser = 'Safari';
+
+  return `${browser} · ${os}`.slice(0, 200);
+}
+
+interface LocalUserRecord {
+  uid: string;
+  displayName: string;
+  email: string;
+  passwordHash: string | null;
+  authProvider: 'email';
+  role: 'user' | 'admin';
+  accountStatus: 'active' | 'pending_password';
+  adminIssuedLogin?: boolean;
+  captchaVerified: boolean;
+  termsAccepted: boolean;
+  termsAcceptedAt: string;
+  deviceSummary: string;
+  lastIp: string;
+  lastRegion: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface StoredLead {
+  id: string;
+  name: string;
+  email: string;
+  phone: string;
+  extraField?: string;
+  notes: string;
+  createdAt: string;
+}
+
+interface StoredOrder {
+  id: string;
+  buyerName: string;
+  buyerEmail: string;
+  buyerPhone: string;
+  deliveryNotes: string;
+  items: Array<{ productId: string; name: string; qty: number; priceCents: number }>;
+  totalCents: number;
+  receiptCode: string;
+  createdAt: string;
+}
+
+interface SiteMemberRecord {
+  id: string;
+  name: string;
+  email: string;
+  passwordHash: string;
+  createdAt: string;
+}
+
+interface ClientApiCredentialRecord {
+  tokenId: string;
+  ownerId: string;
+  clientName: string;
+  siteSlug: string;
+  apiKeyHash: string;
+  accessTokenHash: string;
+  apiPrefix: string;
+  tokenPrefix: string;
+  scopes: string;
+  status: 'active' | 'revoked';
+  usageCount: number;
+  createdAt: string;
+}
+
+interface ManagementRecord {
+  id: string;
+  category: string;
+  title: string;
+  reference: string;
+  amount: string;
+  status: string;
+  createdAt: string;
+}
+
+interface UserBillingRecord {
+  uid: string;
+  email: string;
+  displayName: string;
+  linksUsed: number;
+  basicUnlocked: boolean;
+  advancedUnlocked: boolean;
+  subscriptionStatus: 'free' | 'pending_payment' | 'active_basic' | 'active_advanced' | 'active_all';
+  planExpiresAt: string | null;
+  updatedAt: string;
+}
+
+interface ServerPaymentRequest {
+  requestId: string;
+  ownerId: string;
+  userEmail: string;
+  userName: string;
+  requestedTier: 'basic' | 'advanced' | 'both';
+  amountBrl: number;
+  recipientCpf: string;
+  paymentReference: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface IssuedAdvancedPasscode {
+  codeId: string;
+  codePreview: string;
+  targetEmail: string;
+  targetName: string;
+  issuedBy: string;
+  createdAt: string;
+  redeemedByEmail?: string;
+}
+
+const localUsersByEmail = new Map<string, LocalUserRecord>();
+const generatedSitesBySlug = new Map<string, StoredSite>();
+const siteLeadsBySlug = new Map<string, StoredLead[]>();
+const siteOrdersBySlug = new Map<string, StoredOrder[]>();
+const siteMembersBySlug = new Map<string, Map<string, SiteMemberRecord>>();
+const siteManagementRecordsBySlug = new Map<string, ManagementRecord[]>();
+const clientApisById = new Map<string, ClientApiCredentialRecord>();
+const userBillingByUid = new Map<string, UserBillingRecord>();
+const paymentRequestsById = new Map<string, ServerPaymentRequest>();
+const issuedAdvancedCodes = new Map<string, IssuedAdvancedPasscode>();
+const publicRateLimit = new Map<string, { count: number; resetAt: number }>();
+const publicIpLinksUsed = new Map<string, number>();
+
+let claimedAdminPasscodeHash: string | null = null;
+let claimedMasterPasscodeHash: string | null = null;
+
+function sha256Hex(raw: string): string {
+  return crypto.createHash('sha256').update(raw, 'utf8').digest('hex');
+}
+
+function getOrCreateBilling(uid: string, email = '', displayName = 'Usuário'): UserBillingRecord {
+  const existing = userBillingByUid.get(uid);
+  if (existing) {
+    if (email && !existing.email) existing.email = email;
+    if (displayName && existing.displayName === 'Usuário') existing.displayName = displayName;
+    return existing;
+  }
+  const created: UserBillingRecord = {
+    uid,
+    email: email.toLowerCase(),
+    displayName,
+    linksUsed: 0,
+    basicUnlocked: false,
+    advancedUnlocked: false,
+    subscriptionStatus: 'free',
+    planExpiresAt: null,
+    updatedAt: new Date().toISOString(),
+  };
+  userBillingByUid.set(uid, created);
+  return created;
+}
+
+function isPlanActiveAndNotExpired(billing: UserBillingRecord, tier: 'basic' | 'advanced'): boolean {
+  if (billing.planExpiresAt && Date.now() > new Date(billing.planExpiresAt).getTime()) {
+    return false;
+  }
+  return tier === 'basic' ? billing.basicUnlocked : billing.advancedUnlocked;
+}
+
+function hasValidAdvancedHeaderToken(req: Request, user: AuthenticatedUser): boolean {
+  const raw = req.headers['x-blubeck-advanced-token'];
+  if (typeof raw !== 'string' || !raw.trim()) return false;
+  const parsed = verifySessionToken(raw.trim());
+  if (!parsed) return false;
+  return parsed.type === 'adv_unlock' && parsed.uid === user.uid;
+}
+
+function isAdvancedAuthorizedForUser(req: Request, user: AuthenticatedUser, billing: UserBillingRecord): boolean {
+  if (user.role === 'admin') return true;
+  if (isPlanActiveAndNotExpired(billing, 'advanced')) return true;
+  return hasValidAdvancedHeaderToken(req, user);
+}
+
+function canGenerateLinkForUser(
+  req: Request,
+  user: AuthenticatedUser,
+  tier: 'basic' | 'advanced'
+): {
+  allowed: boolean;
+  billing: UserBillingRecord;
+} {
+  const billing = getOrCreateBilling(user.uid, user.email, user.displayName);
+  if (user.role === 'admin') {
+    return { allowed: true, billing };
+  }
+  if (tier === 'advanced' ? isAdvancedAuthorizedForUser(req, user, billing) : isPlanActiveAndNotExpired(billing, 'basic')) {
+    return { allowed: true, billing };
+  }
+  if (billing.linksUsed < FREE_LINK_LIMIT) {
+    return { allowed: true, billing };
+  }
+  return { allowed: false, billing };
+}
+
+function buildBillingPayload(req: Request, user: AuthenticatedUser, billing: UserBillingRecord) {
+  const requests = Array.from(paymentRequestsById.values())
+    .filter((r) => r.ownerId === user.uid)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  return {
+    linksUsed: billing.linksUsed,
+    freeLimit: FREE_LINK_LIMIT,
+    unlimited: user.role === 'admin',
+    basicUnlocked: user.role === 'admin' || isPlanActiveAndNotExpired(billing, 'basic'),
+    advancedUnlocked: isAdvancedAuthorizedForUser(req, user, billing),
+    subscriptionStatus: billing.subscriptionStatus,
+    planExpiresAt: billing.planExpiresAt,
+    monthlyPriceBrl: MONTHLY_PLAN_BRL,
+    recipientName: ADMIN_RECIPIENT_NAME,
+    pixCpf: ADMIN_PIX_CPF,
+    adminWhatsApp: ADMIN_WHATSAPP_NUMBER,
+    requests,
+  };
+}
+
+function buildPaymentRequiredBody(linksUsed: number) {
+  return {
+    error: `Limite de ${FREE_LINK_LIMIT} links gratuitos atingido. Efetue o pagamento de R$ ${MONTHLY_PLAN_BRL},00/mês via PIX (CPF ${ADMIN_PIX_CPF} · ${ADMIN_RECIPIENT_NAME}) para liberar pelo Painel Master.`,
+    paymentRequired: true,
+    linksUsed,
+    freeLimit: FREE_LINK_LIMIT,
+    monthlyPriceBrl: MONTHLY_PLAN_BRL,
+    recipientName: ADMIN_RECIPIENT_NAME,
+    pixCpf: ADMIN_PIX_CPF,
+    adminWhatsApp: ADMIN_WHATSAPP_NUMBER,
+  };
+}
+
+function sanitizeSubdomain(raw: string | undefined, fallbackTitle: string): string {
+  const source = (raw && raw.trim()) || fallbackTitle || 'app';
+  const cleaned = source
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32);
+  return cleaned.length >= 2 ? cleaned : `app-${crypto.randomBytes(2).toString('hex')}`;
+}
+
+const VALID_TEMPLATE_TYPES = new Set<SiteTemplateType>([
+  'landing',
+  'management_panel',
+  'event_signup',
+  'form_cadastro',
+  'church_ministry',
+  'clinic_form',
+  'prescription_doc',
+  'sales_receipt',
+  'auth_portal',
+  'ecommerce_store',
+  'web_app',
+]);
+
+interface AuthenticatedUser {
+  uid: string;
+  email: string;
+  displayName: string;
+  role: 'user' | 'admin';
+  provider: 'google' | 'email' | 'admin_passcode';
+}
+
+interface AuthedRequest extends Request {
+  authUser?: AuthenticatedUser;
+}
+
+async function verifyFirebaseIdToken(idToken: string): Promise<AuthenticatedUser | null> {
+  if (!firebaseApiKey) return null;
+  try {
+    const resp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseApiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as {
+      users?: Array<{
+        localId: string;
+        email?: string;
+        emailVerified?: boolean;
+        displayName?: string;
+      }>;
+    };
+    const user = data.users?.[0];
+    if (!user || !user.localId || !user.email || !user.emailVerified) return null;
+    const isAdmin = user.email.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL;
+    return {
+      uid: user.localId,
+      email: user.email,
+      displayName: user.displayName || user.email.split('@')[0],
+      role: isAdmin ? 'admin' : 'user',
+      provider: 'google',
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Autenticação necessária. Faça login para continuar.' });
+    return;
+  }
+  const token = authHeader.slice(7).trim();
+  if (!token) {
+    res.status(401).json({ error: 'Token de sessão inválido.' });
+    return;
+  }
+
+  const session = verifySessionToken(token);
+  if (session && typeof session.uid === 'string' && typeof session.email === 'string') {
+    req.authUser = {
+      uid: session.uid,
+      email: session.email,
+      displayName: typeof session.displayName === 'string' ? session.displayName : 'Usuário',
+      role: session.role === 'admin' ? 'admin' : 'user',
+      provider: session.provider === 'admin_passcode' ? 'admin_passcode' : 'email',
+    };
+    next();
+    return;
+  }
+
+  const fbUser = await verifyFirebaseIdToken(token);
+  if (fbUser) {
+    req.authUser = fbUser;
+    next();
+    return;
+  }
+
+  res.status(401).json({ error: 'Sessão expirada ou inválida. Entre novamente.' });
+}
+
+function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
+  if (!req.authUser || req.authUser.role !== 'admin') {
+    res.status(403).json({ error: 'Acesso restrito a administradores verificados.' });
+    return;
+  }
+  next();
+}
+
+function validateCaptchaPayload(captcha: unknown): boolean {
+  if (!captcha || typeof captcha !== 'object') return false;
+  const c = captcha as Record<string, unknown>;
+  if (
+    typeof c.challengeId !== 'string' ||
+    typeof c.answer !== 'string' ||
+    typeof c.signature !== 'string' ||
+    typeof c.expiresAt !== 'number'
+  ) {
+    return false;
+  }
+  if (Date.now() > c.expiresAt) return false;
+  const cleanAnswer = c.answer.trim();
+  if (!/^-?\d+$/.test(cleanAnswer)) return false;
+  const payload = `${c.challengeId}:${cleanAnswer}:${c.expiresAt}`;
+  return verifyHmac(payload, c.signature);
+}
+
+function mapGeminiError(err: unknown): { status: number; message: string } {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (msg === 'GEMINI_API_KEY_MISSING') {
+    return {
+      status: 503,
+      message:
+        'A chave GEMINI_API_KEY não está configurada nas variáveis de ambiente do servidor (Settings > Environment Variables na Vercel ou Secrets no AI Studio).',
+    };
+  }
+  if (msg === 'GEMINI_UPSTREAM_TIMEOUT') {
+    return {
+      status: 504,
+      message:
+        'A resposta da IA demorou mais do que o tempo máximo da requisição. Tente novamente ou use uma pergunta mais direta.',
+    };
+  }
+  if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('403')) {
+    return {
+      status: 403,
+      message: 'Chave da API Gemini inválida ou sem permissão. Verifique as variáveis de ambiente do servidor.',
+    };
+  }
+  if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
+    return {
+      status: 429,
+      message: 'Limite de requisições da API Gemini atingido no momento. Aguarde alguns instantes e tente novamente.',
+    };
+  }
+  return {
+    status: 500,
+    message: `Erro ao consultar a inteligência Blubeck: ${msg}`,
+  };
+}
+
+type FastCapableModel = 'gemini-3.1-flash-lite' | 'gemini-4-hydrogen';
+
+async function generateResilientContent(params: {
+  ai: GoogleGenAI;
+  primaryModel: FastCapableModel;
+  contents: Parameters<GoogleGenAI['models']['generateContent']>[0]['contents'];
+  config?: Omit<NonNullable<Parameters<GoogleGenAI['models']['generateContent']>[0]['config']>, 'thinkingConfig'>;
+  timeoutMs?: number;
+}) {
+  const fallbackModel: FastCapableModel =
+    params.primaryModel === 'gemini-3.1-flash-lite' ? 'gemini-4-hydrogen' : 'gemini-3.1-flash-lite';
+  const attempts: Array<{ model: FastCapableModel; ms: number }> = process.env.VERCEL
+    ? [
+        { model: params.primaryModel, ms: params.timeoutMs ?? 6500 },
+        { model: fallbackModel, ms: 6500 },
+      ]
+    : [
+        { model: params.primaryModel, ms: params.timeoutMs ?? 12000 },
+        { model: fallbackModel, ms: 15000 },
+      ];
+
+  let lastError: unknown;
+  for (const attempt of attempts) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const callPromise = params.ai.models.generateContent({
+        model: attempt.model,
+        contents: params.contents,
+        config: {
+          ...(params.config ?? {}),
+          ...(attempt.model === 'gemini-4-hydrogen'
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : {}),
+        },
+      });
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('GEMINI_UPSTREAM_TIMEOUT')), attempt.ms);
+      });
+      const response = await Promise.race([callPromise, timeoutPromise]);
+      return { response, usedModel: attempt.model };
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === 'GEMINI_API_KEY_MISSING' || msg.includes('API_KEY_INVALID') || msg.includes('403')) {
+        throw err;
+      }
+      // Retry with fallback model on timeout, 503 UNAVAILABLE, or 429 rate-limit
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('GEMINI_UPSTREAM_TIMEOUT');
+}
+
+function buildWhatsAppAdminUrl(displayName: string, email: string, pendingPassword: boolean): string {
+  const msg = pendingPassword
+    ? `Olá Admin Blubeck! Novo cadastro aguardando geração de senha:\nNome: ${displayName}\nE-mail: ${email}\nAcesse o Painel Admin para gerar a senha e enviar por e-mail.`
+    : `Olá Admin Blubeck! Novo usuário cadastrado na plataforma:\nNome: ${displayName}\nE-mail: ${email}`;
+  return `https://wa.me/${ADMIN_WHATSAPP_NUMBER}?text=${encodeURIComponent(msg)}`;
+}
+
+const ALLOWED_MEDIA_MIME = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+]);
+
+function detectMediaEditIntent(
+  actionMode: string | undefined,
+  prompt: string,
+  attachment?: { mimeType: string; data: string }
+): string {
+  if (actionMode && actionMode !== 'chat') return actionMode;
+  if (!attachment) return 'chat';
+
+  const editPattern =
+    /(texto|escrev|desenh|por cima|em cima|sobre|legenda|t[íi]tulo|marca d.?[áa]gua|edit|efeito|filtro|corte|cortar|velocidade|slow|reels|9:16|16:9|1:1|gerar.*(imagem|foto|v[íi]deo|arquivo)|baixar|download|novo arquivo|moldura|brilho|contraste|cor|neon|preto e branco|afro|s[eé]pia|polaroid)/i;
+  if (!editPattern.test(prompt)) return 'chat';
+
+  if (attachment.mimeType.startsWith('image/')) return 'photo_edit';
+  if (attachment.mimeType.startsWith('video/')) return 'video_edit';
+  return 'chat';
+}
+
+async function executeAiWorkflow(params: {
+  ownerId: string;
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  model?: string;
+  actionMode?: string;
+  linkKind?: string;
+  systemFocus?: string;
+  attachment?: { mimeType: string; data: string };
+}) {
+  const ai = getGeminiClient();
+  // Default to gemini-3.1-flash-lite on public / serverless fast paths to stay well below Vercel's 10s limit
+  const selectedModel: FastCapableModel =
+    params.model === 'gemini-4-hydrogen' && !process.env.VERCEL
+      ? 'gemini-4-hydrogen'
+      : 'gemini-3.1-flash-lite';
+
+  const lastUserMsg = params.messages[params.messages.length - 1]?.content || 'Explique ou crie conteúdo.';
+  const effectiveActionMode = detectMediaEditIntent(params.actionMode, lastUserMsg, params.attachment);
+
+  // 1. Vector Art Generation
+  if (effectiveActionMode === 'art') {
+    const { response, usedModel } = await generateResilientContent({
+      ai,
+      primaryModel: 'gemini-3.1-flash-lite',
+      contents: `Crie uma especificação de arte visual moderna e uma breve descrição em português para o seguinte pedido:\n\n"${lastUserMsg}"`,
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            explanation: { type: Type.STRING },
+            title: { type: Type.STRING },
+            subtitle: { type: Type.STRING },
+            bgStart: { type: Type.STRING },
+            bgEnd: { type: Type.STRING },
+            accentColor: { type: Type.STRING },
+            secondaryColor: { type: Type.STRING },
+            motif: { type: Type.STRING },
+          },
+        },
+      },
+    });
+    const parsed = JSON.parse((response.text ?? '{}').trim()) as Record<string, string>;
+    const validMotifs = new Set(['neural', 'geometric', 'waves', 'sunburst']);
+    const hexOr = (val: string | undefined, fallback: string) =>
+      val && /^#[0-9a-fA-F]{6}$/.test(val) ? val : fallback;
+
+    return {
+      text: parsed.explanation || 'Arte criada conforme sua solicitação.',
+      model: usedModel,
+      artSpec: {
+        title: (parsed.title || 'Arte Blubeck').slice(0, 60),
+        subtitle: (parsed.subtitle || lastUserMsg).slice(0, 100),
+        bgStart: hexOr(parsed.bgStart, '#081226'),
+        bgEnd: hexOr(parsed.bgEnd, '#0E1C36'),
+        accentColor: hexOr(parsed.accentColor, '#22D3EE'),
+        secondaryColor: hexOr(parsed.secondaryColor, '#3B82F6'),
+        motif: (validMotifs.has(parsed.motif || '') ? parsed.motif : 'neural') as
+          | 'neural'
+          | 'geometric'
+          | 'waves'
+          | 'sunburst',
+      },
+    };
+  }
+
+  // 2. Modern Photo Effects, Text Drawing & Editing
+  if (effectiveActionMode === 'photo_edit') {
+    const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
+    if (params.attachment && params.attachment.mimeType.startsWith('image/')) {
+      parts.push({
+        inlineData: {
+          mimeType: params.attachment.mimeType,
+          data: params.attachment.data,
+        },
+      });
+    }
+    parts.push({
+      text: `Você é a ferramenta de edição e desenho em foto da IA Blubeck. Analise a foto (se enviada) e o pedido do usuário: "${lastUserMsg}".
+Se o usuário pedir para escrever, desenhar ou colocar qualquer texto por cima da foto, preencha "caption" com o texto exato desejado, "captionPosition" ("top" | "center" | "bottom"), "captionColor" (cor hex como "#FFFFFF", "#FACC15", "#22D3EE"), "captionBg" ("bar" | "pill" | "none") e "captionSize" (16 a 52).
+Também retorne os parâmetros de cor/efeito modernos adequados para gerar o novo arquivo de imagem para download.`,
+    });
+
+    const { response, usedModel } = await generateResilientContent({
+      ai,
+      primaryModel: 'gemini-3.1-flash-lite',
+      contents: { parts },
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            explanation: { type: Type.STRING },
+            presetName: { type: Type.STRING },
+            brightness: { type: Type.NUMBER },
+            contrast: { type: Type.NUMBER },
+            saturate: { type: Type.NUMBER },
+            sepia: { type: Type.NUMBER },
+            grayscale: { type: Type.NUMBER },
+            hueRotate: { type: Type.NUMBER },
+            blur: { type: Type.NUMBER },
+            vignette: { type: Type.NUMBER },
+            duotoneColor: { type: Type.STRING },
+            duotoneOpacity: { type: Type.NUMBER },
+            glow: { type: Type.NUMBER },
+            frameStyle: { type: Type.STRING },
+            caption: { type: Type.STRING },
+            captionPosition: { type: Type.STRING },
+            captionColor: { type: Type.STRING },
+            captionBg: { type: Type.STRING },
+            captionSize: { type: Type.NUMBER },
+          },
+        },
+      },
+    });
+    const parsed = JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
+    const clamp = (v: unknown, min: number, max: number, def: number) =>
+      typeof v === 'number' && !Number.isNaN(v) ? Math.min(max, Math.max(min, v)) : def;
+    const hexColor =
+      typeof parsed.duotoneColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.duotoneColor)
+        ? parsed.duotoneColor
+        : '#06B6D4';
+    const captionColor =
+      typeof parsed.captionColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.captionColor)
+        ? parsed.captionColor
+        : '#FFFFFF';
+    const validFrames = new Set(['none', 'editorial', 'neon-border', 'polaroid']);
+    const frameStyle =
+      typeof parsed.frameStyle === 'string' && validFrames.has(parsed.frameStyle)
+        ? (parsed.frameStyle as 'none' | 'editorial' | 'neon-border' | 'polaroid')
+        : 'none';
+    const validPositions = new Set(['top', 'center', 'bottom']);
+    const captionPosition =
+      typeof parsed.captionPosition === 'string' && validPositions.has(parsed.captionPosition)
+        ? (parsed.captionPosition as 'top' | 'center' | 'bottom')
+        : 'bottom';
+    const validBgs = new Set(['bar', 'pill', 'none']);
+    const captionBg =
+      typeof parsed.captionBg === 'string' && validBgs.has(parsed.captionBg)
+        ? (parsed.captionBg as 'bar' | 'pill' | 'none')
+        : 'bar';
+
+    return {
+      text: String(
+        parsed.explanation || 'Nova imagem gerada com os textos e ajustes aplicados. Clique abaixo para baixar.'
+      ),
+      model: usedModel,
+      photoEditSpec: {
+        presetName: typeof parsed.presetName === 'string' ? parsed.presetName.slice(0, 40) : 'Studio HD',
+        brightness: clamp(parsed.brightness, 50, 170, 106),
+        contrast: clamp(parsed.contrast, 60, 170, 114),
+        saturate: clamp(parsed.saturate, 0, 200, 118),
+        sepia: clamp(parsed.sepia, 0, 100, 0),
+        grayscale: clamp(parsed.grayscale, 0, 100, 0),
+        hueRotate: clamp(parsed.hueRotate, -180, 180, 0),
+        blur: clamp(parsed.blur, 0, 6, 0),
+        vignette: clamp(parsed.vignette, 0, 0.85, 0.2),
+        duotoneColor: hexColor,
+        duotoneOpacity: clamp(parsed.duotoneOpacity, 0, 0.65, 0.1),
+        glow: clamp(parsed.glow, 0, 0.7, 0.14),
+        frameStyle,
+        caption: typeof parsed.caption === 'string' ? parsed.caption.slice(0, 120) : '',
+        captionPosition,
+        captionColor,
+        captionBg,
+        captionSize: Math.round(clamp(parsed.captionSize, 16, 56, 28)),
+      },
+    };
+  }
+
+  // 2B. Video Editor Workflow
+  if (effectiveActionMode === 'video_edit') {
+    const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
+    if (params.attachment && params.attachment.mimeType.startsWith('video/')) {
+      parts.push({
+        inlineData: {
+          mimeType: params.attachment.mimeType,
+          data: params.attachment.data,
+        },
+      });
+    }
+    parts.push({
+      text: `Você é a ferramenta de edição e desenho de texto em vídeo da IA Blubeck. Analise o vídeo (se enviado) e o pedido do usuário: "${lastUserMsg}".
+Se o usuário pedir para escrever, desenhar ou sobrepor qualquer texto no vídeo, preencha "overlayTitle" com o texto exato, "overlayPosition" ("top" | "center" | "bottom"), "overlayColor" (hex como "#FFFFFF", "#FACC15", "#22D3EE"), "overlayBg" ("bar" | "pill" | "none") e "overlaySize" (14 a 48).
+Retorne também playbackRate (0.5 a 2.0), aspectRatio ("original" | "9:16" | "16:9" | "1:1"), filtros de cor, cortes e muteAudio para gerar o novo arquivo de vídeo.`,
+    });
+
+    const { response, usedModel } = await generateResilientContent({
+      ai,
+      primaryModel: 'gemini-3.1-flash-lite',
+      contents: { parts },
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            explanation: { type: Type.STRING },
+            presetName: { type: Type.STRING },
+            brightness: { type: Type.NUMBER },
+            contrast: { type: Type.NUMBER },
+            saturate: { type: Type.NUMBER },
+            sepia: { type: Type.NUMBER },
+            grayscale: { type: Type.NUMBER },
+            hueRotate: { type: Type.NUMBER },
+            playbackRate: { type: Type.NUMBER },
+            trimStartSec: { type: Type.NUMBER },
+            trimEndSec: { type: Type.NUMBER },
+            muteAudio: { type: Type.BOOLEAN },
+            aspectRatio: { type: Type.STRING },
+            vignette: { type: Type.NUMBER },
+            tintColor: { type: Type.STRING },
+            tintOpacity: { type: Type.NUMBER },
+            overlayTitle: { type: Type.STRING },
+            overlayPosition: { type: Type.STRING },
+            overlayColor: { type: Type.STRING },
+            overlayBg: { type: Type.STRING },
+            overlaySize: { type: Type.NUMBER },
+          },
+        },
+      },
+    });
+    const parsed = JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
+    const clamp = (v: unknown, min: number, max: number, def: number) =>
+      typeof v === 'number' && !Number.isNaN(v) ? Math.min(max, Math.max(min, v)) : def;
+    const validAspects = new Set(['original', '9:16', '16:9', '1:1']);
+    const aspectRatio =
+      typeof parsed.aspectRatio === 'string' && validAspects.has(parsed.aspectRatio)
+        ? (parsed.aspectRatio as 'original' | '9:16' | '16:9' | '1:1')
+        : 'original';
+    const validPositions = new Set(['top', 'bottom', 'center']);
+    const overlayPosition =
+      typeof parsed.overlayPosition === 'string' && validPositions.has(parsed.overlayPosition)
+        ? (parsed.overlayPosition as 'top' | 'bottom' | 'center')
+        : 'bottom';
+    const validBgs = new Set(['bar', 'pill', 'none']);
+    const overlayBg =
+      typeof parsed.overlayBg === 'string' && validBgs.has(parsed.overlayBg)
+        ? (parsed.overlayBg as 'bar' | 'pill' | 'none')
+        : 'bar';
+    const tintColor =
+      typeof parsed.tintColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.tintColor)
+        ? parsed.tintColor
+        : '#06B6D4';
+    const overlayColor =
+      typeof parsed.overlayColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.overlayColor)
+        ? parsed.overlayColor
+        : '#FFFFFF';
+
+    const trimStart = clamp(parsed.trimStartSec, 0, 300, 0);
+    const rawTrimEnd =
+      typeof parsed.trimEndSec === 'number' && parsed.trimEndSec > trimStart ? parsed.trimEndSec : undefined;
+
+    return {
+      text: String(
+        parsed.explanation || 'Novo vídeo configurado com os textos e ajustes aplicados. Clique abaixo para exportar e baixar.'
+      ),
+      model: usedModel,
+      videoEditSpec: {
+        presetName: typeof parsed.presetName === 'string' ? parsed.presetName.slice(0, 40) : 'Studio Vídeo HD',
+        brightness: clamp(parsed.brightness, 50, 170, 106),
+        contrast: clamp(parsed.contrast, 60, 170, 114),
+        saturate: clamp(parsed.saturate, 0, 200, 118),
+        sepia: clamp(parsed.sepia, 0, 100, 0),
+        grayscale: clamp(parsed.grayscale, 0, 100, 0),
+        hueRotate: clamp(parsed.hueRotate, -180, 180, 0),
+        playbackRate: clamp(parsed.playbackRate, 0.5, 2, 1),
+        trimStartSec: trimStart,
+        trimEndSec: rawTrimEnd,
+        muteAudio: Boolean(parsed.muteAudio),
+        aspectRatio,
+        vignette: clamp(parsed.vignette, 0, 0.85, 0.2),
+        tintColor,
+        tintOpacity: clamp(parsed.tintOpacity, 0, 0.5, 0.08),
+        overlayTitle: typeof parsed.overlayTitle === 'string' ? parsed.overlayTitle.slice(0, 100) : '',
+        overlayPosition,
+        overlayColor,
+        overlayBg,
+        overlaySize: Math.round(clamp(parsed.overlaySize, 14, 48, 24)),
+      },
+    };
+  }
+
+  // 3. Generate Text + Shareable Subdomain Link in New Tab
+  if (effectiveActionMode === 'generate_link') {
+    const kindMap: Record<string, { label: string; templateType: SiteTemplateType; includeForm: boolean }> = {
+      article: { label: 'Artigo & Texto Completo', templateType: 'landing', includeForm: false },
+      signup: { label: 'Página com Cadastro', templateType: 'form_cadastro', includeForm: true },
+      management_panel: { label: 'Painel de Gerenciamento + Login', templateType: 'management_panel', includeForm: true },
+      portfolio: { label: 'Portfólio & Artes Visuais', templateType: 'landing', includeForm: true },
+      therapy: { label: 'Guia de Psicologia & Terapia', templateType: 'clinic_form', includeForm: true },
+      ecommerce_store: { label: 'Loja de Produtos (Compra & Venda)', templateType: 'ecommerce_store', includeForm: true },
+      church_ministry: { label: 'Igreja & Ministério', templateType: 'church_ministry', includeForm: true },
+      event_signup: { label: 'Cadastro para Evento', templateType: 'event_signup', includeForm: true },
+      prescription_doc: { label: 'Documento de Receita', templateType: 'prescription_doc', includeForm: false },
+      sales_receipt: { label: 'Recibo de Compra e Venda', templateType: 'sales_receipt', includeForm: false },
+      auth_portal: { label: 'App com Registro e Login', templateType: 'auth_portal', includeForm: false },
+    };
+    const cfg = kindMap[params.linkKind || 'management_panel'] || kindMap.management_panel;
+
+    const { response, usedModel } = await generateResilientContent({
+      ai,
+      primaryModel: 'gemini-3.1-flash-lite',
+      contents: `Atendendo ao pedido "${lastUserMsg}" (tipo: ${cfg.label}), gere em português brasileiro:
+1) Um texto explicativo completo para o chat;
+2) A estrutura completa de uma página/app web com título, subtítulo, subdomínio curto (ex: gestao-blubeck), badge, cor hex, botão, 3 seções e rodapé;
+3) Se for loja, inclua 3 produtos realistas com preço em centavos; se for documento/recibo/receita, inclua dados do emitente e instruções.`,
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            chatResponse: { type: Type.STRING },
+            title: { type: Type.STRING },
+            subtitle: { type: Type.STRING },
+            suggestedSubdomain: { type: Type.STRING },
+            badgeLabel: { type: Type.STRING },
+            accentColor: { type: Type.STRING },
+            heroCta: { type: Type.STRING },
+            sections: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  heading: { type: Type.STRING },
+                  body: { type: Type.STRING },
+                },
+              },
+            },
+            products: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  name: { type: Type.STRING },
+                  description: { type: Type.STRING },
+                  priceCents: { type: Type.NUMBER },
+                  category: { type: Type.STRING },
+                },
+              },
+            },
+            issuerName: { type: Type.STRING },
+            defaultInstructions: { type: Type.STRING },
+            footerText: { type: Type.STRING },
+          },
+        },
+      },
+    });
+
+    const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+      chatResponse?: string;
+      title?: string;
+      subtitle?: string;
+      suggestedSubdomain?: string;
+      badgeLabel?: string;
+      accentColor?: string;
+      heroCta?: string;
+      sections?: Array<{ heading?: string; body?: string }>;
+      products?: Array<{ name?: string; description?: string; priceCents?: number; category?: string }>;
+      issuerName?: string;
+      defaultInstructions?: string;
+      footerText?: string;
+    };
+
+    const rawTitle = (parsed.title || 'Conteúdo Blubeck').slice(0, 160);
+    const subdomain = sanitizeSubdomain(parsed.suggestedSubdomain, rawTitle);
+    const slugBase = sanitizeSubdomain(rawTitle, 'pagina');
+    const slug = `${slugBase}-${crypto.randomBytes(3).toString('hex')}`;
+    const colorOk =
+      typeof parsed.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.accentColor)
+        ? parsed.accentColor
+        : '#06b6d4';
+
+    const products: StoreProductItem[] = Array.isArray(parsed.products)
+      ? parsed.products.slice(0, 12).map((p, idx) => ({
+          id: `prod_${idx + 1}_${crypto.randomBytes(2).toString('hex')}`,
+          name: String(p.name || `Produto ${idx + 1}`).slice(0, 120),
+          description: String(p.description || 'Item disponível para compra online.').slice(0, 300),
+          priceCents:
+            typeof p.priceCents === 'number' && p.priceCents >= 100
+              ? Math.round(p.priceCents)
+              : (idx + 1) * 4990,
+          category: String(p.category || 'Catálogo').slice(0, 50),
+        }))
+      : [];
+
+    const site: StoredSite = {
+      slug,
+      subdomain,
+      templateType: cfg.templateType,
+      ownerId: params.ownerId,
+      title: rawTitle,
+      subtitle: (parsed.subtitle || 'Página gerada pela inteligência Blubeck.').slice(0, 500),
+      badgeLabel: (parsed.badgeLabel || cfg.label).slice(0, 60),
+      accentColor: colorOk,
+      heroCta: (parsed.heroCta || 'Realizar Cadastro').slice(0, 60),
+      sections: (Array.isArray(parsed.sections) ? parsed.sections : []).slice(0, 6).map((s) => ({
+        heading: String(s.heading || 'Seção').slice(0, 140),
+        body: String(s.body || '').slice(0, 1500),
+      })),
+      products,
+      documentMeta: {
+        issuerName: String(parsed.issuerName || rawTitle).slice(0, 120),
+        issuerDocument: 'Blubeck Docs Verificado',
+        referenceCode: slug.toUpperCase(),
+        defaultInstructions: String(parsed.defaultInstructions || parsed.subtitle || '').slice(0, 1500),
+      },
+      includeSignupForm: cfg.includeForm,
+      footerText: (parsed.footerText || 'Gerado na plataforma Blubeck.').slice(0, 200),
+      createdAt: new Date().toISOString(),
+    };
+
+    generatedSitesBySlug.set(slug, site);
+    siteLeadsBySlug.set(slug, []);
+    siteOrdersBySlug.set(slug, []);
+    siteManagementRecordsBySlug.set(slug, []);
+
+    return {
+      text: parsed.chatResponse || 'Texto e link em subdomínio criados! Clique em "Abrir em Nova Aba".',
+      model: usedModel,
+      generatedLink: {
+        slug,
+        subdomain,
+        subdomainHostUrl: `https://${subdomain}.blubeck.app`,
+        templateType: cfg.templateType,
+        title: site.title,
+        kindLabel: cfg.label,
+        urlPath: `/s/${subdomain}/${slug}`,
+      },
+    };
+  }
+
+  // 4. Standard or Multimodal Chat
+  const contents = params.messages.map((m, idx) => {
+    const isLast = idx === params.messages.length - 1;
+    const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
+    if (isLast && params.attachment) {
+      parts.push({
+        inlineData: {
+          mimeType: params.attachment.mimeType,
+          data: params.attachment.data,
+        },
+      });
+    }
+    parts.push({ text: m.content });
+    return {
+      role: m.role === 'assistant' ? 'model' : 'user',
+      parts,
+    };
+  });
+
+  const baseInstruction =
+    params.systemFocus ||
+    'Você é a inteligência artificial Blubeck, especialista em psicologia negra, terapias clínicas, psicologia avançada, análise de fotos e vídeos, redação de textos completos, programação e pesquisas gerais. Responda sempre em português brasileiro claro e preciso.';
+
+  const { response, usedModel } = await generateResilientContent({
+    ai,
+    primaryModel: selectedModel,
+    contents,
+    config: {
+      systemInstruction: baseInstruction,
+    },
+  });
+
+  return {
+    text: response.text ?? '',
+    model: usedModel,
+  };
+}
+
+export function createApp() {
+  const app = express();
+  app.set('trust proxy', true);
+  const jsonBodyParser = express.json({ limit: '18mb' });
+  app.use((req, res, next) => {
+    const r = req as Request & { _body?: boolean; body?: unknown; readableEnded?: boolean };
+    if (r._body) {
+      next();
+      return;
+    }
+    if (typeof r.body === 'string') {
+      try {
+        r.body = r.body.trim() ? JSON.parse(r.body) : {};
+        r._body = true;
+        next();
+        return;
+      } catch {
+        res.status(400).json({ error: 'Corpo JSON inválido na requisição.' });
+        return;
+      }
+    }
+    if (r.body !== undefined && r.body !== null) {
+      r._body = true;
+      next();
+      return;
+    }
+    if (r.readableEnded) {
+      r.body = {};
+      r._body = true;
+      next();
+      return;
+    }
+    jsonBodyParser(req, res, next);
+  });
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      service: 'Blubeck Neural AI',
+      geminiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'),
+      runtime: process.env.VERCEL ? 'vercel-serverless' : 'node-server',
+    });
+  });
+
+  // Public Chat on Main Screen
+  app.post('/api/public-chat', async (req, res) => {
+    const ip = getClientIp(req);
+    const now = Date.now();
+    const bucket = publicRateLimit.get(ip);
+    if (!bucket || now > bucket.resetAt) {
+      publicRateLimit.set(ip, { count: 1, resetAt: now + 10 * 60 * 1000 });
+    } else if (bucket.count >= 40) {
+      res.status(429).json({ error: 'Muitas mensagens em sequência. Faça login em Acessar IA ou aguarde.' });
+      return;
+    } else {
+      bucket.count += 1;
+    }
+
+    try {
+      const { messages, actionMode, linkKind, attachment } = req.body ?? {};
+      if (!Array.isArray(messages) || messages.length === 0 || messages.length > 20) {
+        res.status(400).json({ error: 'Histórico de mensagens inválido.' });
+        return;
+      }
+
+      const cleanMessages = messages.filter(
+        (m): m is { role: 'user' | 'assistant'; content: string } =>
+          Boolean(m) &&
+          (m.role === 'user' || m.role === 'assistant') &&
+          typeof m.content === 'string' &&
+          m.content.trim().length > 0 &&
+          m.content.length <= 6000
+      );
+
+      if (cleanMessages.length === 0) {
+        res.status(400).json({ error: 'Digite uma pergunta válida.' });
+        return;
+      }
+
+      let validAttachment: { mimeType: string; data: string } | undefined;
+      if (attachment && typeof attachment === 'object') {
+        const mime = typeof attachment.mimeType === 'string' ? attachment.mimeType.split(';')[0].trim() : '';
+        const data = typeof attachment.data === 'string' ? attachment.data : '';
+        if (!ALLOWED_MEDIA_MIME.has(mime) || data.length < 16 || data.length > 14_000_000) {
+          res.status(400).json({ error: 'Arquivo de foto ou vídeo inválido ou acima do limite (10MB).' });
+          return;
+        }
+        validAttachment = { mimeType: mime, data };
+      }
+
+      if (actionMode === 'generate_link') {
+        const ipLinks = publicIpLinksUsed.get(ip) || 0;
+        if (ipLinks >= FREE_LINK_LIMIT) {
+          res.status(402).json(buildPaymentRequiredBody(ipLinks));
+          return;
+        }
+      }
+
+      const result = await executeAiWorkflow({
+        ownerId: `public_${ip}`,
+        messages: cleanMessages,
+        actionMode,
+        linkKind,
+        attachment: validAttachment,
+      });
+
+      if (actionMode === 'generate_link' && result.generatedLink) {
+        publicIpLinksUsed.set(ip, (publicIpLinksUsed.get(ip) || 0) + 1);
+      }
+
+      res.json(result);
+    } catch (err) {
+      const mapped = mapGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  // 1. Server-signed Math CAPTCHA Challenge
+  app.get('/api/auth/captcha', (_req, res) => {
+    const a = crypto.randomInt(2, 19);
+    const b = crypto.randomInt(1, 15);
+    const answer = String(a + b);
+    const challengeId = crypto.randomBytes(8).toString('hex');
+    const expiresAt = Date.now() + 10 * 60 * 1000;
+    const signature = signHmac(`${challengeId}:${answer}:${expiresAt}`);
+    res.json({
+      challengeId,
+      question: `Quanto é ${a} + ${b}?`,
+      expiresAt,
+      signature,
+    });
+  });
+
+  app.post('/api/auth/verify-captcha', (req, res) => {
+    const { captcha, termsAccepted } = req.body ?? {};
+    if (termsAccepted !== true) {
+      res.status(400).json({ error: 'Você precisa aceitar os Termos de Uso visíveis para continuar.' });
+      return;
+    }
+    if (!validateCaptchaPayload(captcha)) {
+      res.status(400).json({ error: 'Verificação CAPTCHA incorreta ou expirada. Tente novamente.' });
+      return;
+    }
+    res.json({ verified: true });
+  });
+
+  // 2. Email Registration
+  app.post('/api/auth/register', (req, res) => {
+    const { displayName, email, password, requestAdminPassword, termsAccepted, captcha } = req.body ?? {};
+    if (termsAccepted !== true) {
+      res.status(400).json({ error: 'Aceite explícito dos Termos de Uso é obrigatório.' });
+      return;
+    }
+    if (!validateCaptchaPayload(captcha)) {
+      res.status(400).json({ error: 'CAPTCHA inválido ou expirado. Atualize o desafio e tente novamente.' });
+      return;
+    }
+    if (typeof displayName !== 'string' || displayName.trim().length < 2 || displayName.trim().length > 100) {
+      res.status(400).json({ error: 'Informe um nome válido (2 a 100 caracteres).' });
+      return;
+    }
+    if (typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) || email.length > 180) {
+      res.status(400).json({ error: 'Informe um endereço de e-mail válido.' });
+      return;
+    }
+
+    const wantsAdminPassword = Boolean(requestAdminPassword) || !password || String(password).trim().length === 0;
+    if (!wantsAdminPassword) {
+      if (typeof password !== 'string' || password.length < 6 || password.length > 128) {
+        res.status(400).json({ error: 'A senha deve ter entre 6 e 128 caracteres.' });
+        return;
+      }
+    }
+
+    const normEmail = email.trim().toLowerCase();
+    if (localUsersByEmail.has(normEmail)) {
+      res.status(409).json({ error: 'Este e-mail já está cadastrado. Utilize a caixa de Login.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const uid = `usr_${crypto.randomBytes(10).toString('hex')}`;
+    const record: LocalUserRecord = {
+      uid,
+      displayName: displayName.trim(),
+      email: normEmail,
+      passwordHash: wantsAdminPassword ? null : hashPassword(String(password)),
+      authProvider: 'email',
+      role: 'user',
+      accountStatus: wantsAdminPassword ? 'pending_password' : 'active',
+      adminIssuedLogin: false,
+      captchaVerified: true,
+      termsAccepted: true,
+      termsAcceptedAt: now,
+      deviceSummary: parseDeviceSummary(req.headers['user-agent']),
+      lastIp: getClientIp(req),
+      lastRegion: getGeoRegionFromHeaders(req),
+      createdAt: now,
+      updatedAt: now,
+    };
+    localUsersByEmail.set(normEmail, record);
+
+    const adminWhatsAppUrl = buildWhatsAppAdminUrl(record.displayName, record.email, wantsAdminPassword);
+    const { passwordHash: _ignored, ...safeProfile } = record;
+
+    if (wantsAdminPassword) {
+      res.status(201).json({
+        pendingApproval: true,
+        user: safeProfile,
+        adminWhatsAppUrl,
+        message:
+          'Cadastro registrado no painel do administrador! Notifique o WhatsApp (96) 98115-3517 para receber sua senha por e-mail.',
+      });
+      return;
+    }
+
+    const token = createSessionToken({
+      uid: record.uid,
+      email: record.email,
+      displayName: record.displayName,
+      role: record.role,
+      provider: 'email',
+      exp: Date.now() + 24 * 60 * 60 * 1000,
+    });
+
+    res.status(201).json({
+      pendingApproval: false,
+      token,
+      user: safeProfile,
+      adminWhatsAppUrl,
+    });
+  });
+
+  // 3. Email/Password Login
+  app.post('/api/auth/login', (req, res) => {
+    const { email, password, termsAccepted, captcha } = req.body ?? {};
+    if (termsAccepted !== true) {
+      res.status(400).json({ error: 'Confirme os Termos de Uso para entrar.' });
+      return;
+    }
+    if (!validateCaptchaPayload(captcha)) {
+      res.status(400).json({ error: 'CAPTCHA inválido ou expirado.' });
+      return;
+    }
+    if (typeof email !== 'string' || typeof password !== 'string') {
+      res.status(400).json({ error: 'Informe e-mail e senha.' });
+      return;
+    }
+    const normEmail = email.trim().toLowerCase();
+    const record = localUsersByEmail.get(normEmail);
+    if (!record) {
+      res.status(401).json({ error: 'E-mail ou senha incorretos.' });
+      return;
+    }
+    if (record.accountStatus === 'pending_password' || !record.passwordHash) {
+      res.status(403).json({
+        error: 'Seu cadastro aguarda geração de senha pelo Administrador. Notifique o WhatsApp (96) 98115-3517.',
+      });
+      return;
+    }
+    if (!verifyPassword(password, record.passwordHash)) {
+      res.status(401).json({ error: 'E-mail ou senha incorretos.' });
+      return;
+    }
+
+    record.deviceSummary = parseDeviceSummary(req.headers['user-agent']);
+    record.lastIp = getClientIp(req);
+    record.lastRegion = getGeoRegionFromHeaders(req);
+    record.updatedAt = new Date().toISOString();
+
+    const token = createSessionToken({
+      uid: record.uid,
+      email: record.email,
+      displayName: record.displayName,
+      role: record.role,
+      provider: 'email',
+      exp: Date.now() + 24 * 60 * 60 * 1000,
+    });
+
+    const { passwordHash: _ignored, ...safeProfile } = record;
+    res.json({ token, user: safeProfile });
+  });
+
+  // Unlock Modo Avançado using Admin-Released Password
+  app.post('/api/auth/unlock-advanced', requireAuth, (req: AuthedRequest, res) => {
+    const { password } = req.body ?? {};
+    if (typeof password !== 'string' || password.trim().length < 6) {
+      res.status(400).json({ error: 'Informe a senha de liberação do Modo Avançado fornecida pelo administrador.' });
+      return;
+    }
+    const trimmed = password.trim();
+    const user = req.authUser!;
+
+    let valid = user.role === 'admin';
+    if (!valid && verifySignedAdvancedCode(trimmed)) {
+      valid = true;
+      const cleanUpper = trimmed.toUpperCase();
+      for (const item of issuedAdvancedCodes.values()) {
+        if (item.codePreview === cleanUpper) {
+          item.redeemedByEmail = user.email;
+        }
+      }
+    }
+
+    if (!valid) {
+      const localRec = localUsersByEmail.get(user.email.toLowerCase());
+      if (localRec?.adminIssuedLogin && localRec.passwordHash && verifyPassword(trimmed, localRec.passwordHash)) {
+        valid = true;
+      }
+    }
+
+    if (!valid) {
+      const envAdmin = process.env.ADMIN_PASSCODE?.trim();
+      const envMaster = process.env.ADMIN_MASTER_PASSCODE?.trim();
+      if (envAdmin) {
+        const a = Buffer.from(trimmed, 'utf8');
+        const b = Buffer.from(envAdmin, 'utf8');
+        if (a.length === b.length && crypto.timingSafeEqual(a, b)) valid = true;
+      } else if (claimedAdminPasscodeHash && verifyPassword(trimmed, claimedAdminPasscodeHash)) {
+        valid = true;
+      }
+      if (!valid && envMaster) {
+        const a = Buffer.from(trimmed, 'utf8');
+        const b = Buffer.from(envMaster, 'utf8');
+        if (a.length === b.length && crypto.timingSafeEqual(a, b)) valid = true;
+      } else if (!valid && claimedMasterPasscodeHash && verifyPassword(trimmed, claimedMasterPasscodeHash)) {
+        valid = true;
+      }
+    }
+
+    if (!valid) {
+      res.status(401).json({
+        error: 'Senha inválida para o Modo Avançado. Solicite a senha de liberação ao Administrador no Painel Master.',
+      });
+      return;
+    }
+
+    const billing = getOrCreateBilling(user.uid, user.email, user.displayName);
+    billing.advancedUnlocked = true;
+    billing.subscriptionStatus = billing.basicUnlocked ? 'active_all' : 'active_advanced';
+    billing.planExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    billing.updatedAt = new Date().toISOString();
+
+    const advancedUnlockToken = createSessionToken({
+      type: 'adv_unlock',
+      uid: user.uid,
+      email: user.email,
+      exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
+    });
+
+    res.json({
+      ok: true,
+      advancedUnlockToken,
+      billing: {
+        ...buildBillingPayload(req, user, billing),
+        advancedUnlocked: true,
+      },
+    });
+  });
+
+  app.get('/api/network/self', requireAuth, (req: AuthedRequest, res) => {
+    res.json({
+      observedIp: getClientIp(req),
+      deviceSummary: parseDeviceSummary(req.headers['user-agent']),
+      region: getGeoRegionFromHeaders(req),
+      acceptLanguage: typeof req.headers['accept-language'] === 'string' ? req.headers['accept-language'].split(',')[0] : 'pt-BR',
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  app.post('/api/diagnostics/phone-prefix', requireAuth, (req: AuthedRequest, res) => {
+    const { phoneNumber } = req.body ?? {};
+    if (typeof phoneNumber !== 'string' || phoneNumber.trim().length < 8 || phoneNumber.length > 32) {
+      res.status(400).json({ error: 'Informe um número de telefone válido para análise de prefixo público (DDI/DDD).' });
+      return;
+    }
+    const result = inspectPublicNumbering(phoneNumber);
+    if (!result.valid) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  // 4. Authenticated Blubeck AI Chat
+  app.post('/api/chat', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const { messages, model, actionMode, linkKind, modeTier, systemFocus, attachment } = req.body ?? {};
+      if (!Array.isArray(messages) || messages.length === 0 || messages.length > 40) {
+        res.status(400).json({ error: 'Histórico de mensagens inválido.' });
+        return;
+      }
+
+      const resolvedTier: 'basic' | 'advanced' = modeTier === 'basic' ? 'basic' : 'advanced';
+      const billing = getOrCreateBilling(req.authUser!.uid, req.authUser!.email, req.authUser!.displayName);
+      if (resolvedTier === 'advanced' && !isAdvancedAuthorizedForUser(req, req.authUser!, billing)) {
+        res.status(403).json({
+          error: 'Modo Avançado bloqueado. Informe a senha liberada pelo Administrador no Painel para acessar os 70% avançados.',
+          advancedLocked: true,
+        });
+        return;
+      }
+
+      if (actionMode === 'generate_link') {
+        const quota = canGenerateLinkForUser(req, req.authUser!, resolvedTier);
+        if (!quota.allowed) {
+          res.status(402).json(buildPaymentRequiredBody(quota.billing.linksUsed));
+          return;
+        }
+      }
+
+      const cleanMessages = messages.filter(
+        (m): m is { role: 'user' | 'assistant'; content: string } =>
+          Boolean(m) &&
+          (m.role === 'user' || m.role === 'assistant') &&
+          typeof m.content === 'string' &&
+          m.content.trim().length > 0 &&
+          m.content.length <= 16000
+      );
+
+      if (cleanMessages.length === 0) {
+        res.status(400).json({ error: 'Envie uma mensagem válida para a inteligência Blubeck.' });
+        return;
+      }
+
+      let validAttachment: { mimeType: string; data: string } | undefined;
+      if (attachment && typeof attachment === 'object') {
+        const mime = typeof attachment.mimeType === 'string' ? attachment.mimeType.split(';')[0].trim() : '';
+        const data = typeof attachment.data === 'string' ? attachment.data : '';
+        if (!ALLOWED_MEDIA_MIME.has(mime) || data.length < 16 || data.length > 14_000_000) {
+          res.status(400).json({ error: 'Arquivo de foto ou vídeo inválido ou acima do limite (10MB).' });
+          return;
+        }
+        validAttachment = { mimeType: mime, data };
+      }
+
+      const result = await executeAiWorkflow({
+        ownerId: req.authUser!.uid,
+        messages: cleanMessages,
+        model,
+        actionMode,
+        linkKind,
+        systemFocus: typeof systemFocus === 'string' ? systemFocus.slice(0, 600) : undefined,
+        attachment: validAttachment,
+      });
+
+      if (actionMode === 'generate_link' && result.generatedLink) {
+        billing.linksUsed += 1;
+        billing.updatedAt = new Date().toISOString();
+        res.json({ ...result, billing: buildBillingPayload(req, req.authUser!, billing) });
+        return;
+      }
+
+      res.json(result);
+    } catch (err) {
+      const mapped = mapGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  app.post('/api/psychology/recommend', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const { clientNeed } = req.body ?? {};
+      if (typeof clientNeed !== 'string' || clientNeed.trim().length < 3 || clientNeed.length > 1000) {
+        res.status(400).json({ error: 'Descreva o objetivo ou necessidade do cliente (mínimo 3 caracteres).' });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Analise o pedido/perfil do cliente e sugira as melhores opções de pesquisa terapêutica/psicológica (incluindo psicologia negra/afrocentrada e psicologia convencional avançada quando aplicável) e uma ideia de página web para gerar para ele:\n\nDemanda do cliente: ${clientNeed.trim()}`,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              summary: { type: Type.STRING },
+              recommendedOptions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    title: { type: Type.STRING },
+                    track: { type: Type.STRING },
+                    prompt: { type: Type.STRING },
+                  },
+                },
+              },
+              recommendedSitePrompt: { type: Type.STRING },
+            },
+          },
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
+      res.json(parsed);
+    } catch (err) {
+      const mapped = mapGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  app.post('/api/transcribe', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const { audioBase64, mimeType } = req.body ?? {};
+      if (typeof audioBase64 !== 'string' || audioBase64.length < 16 || audioBase64.length > 8_000_000) {
+        res.status(400).json({ error: 'Áudio inválido ou muito grande para transcrição.' });
+        return;
+      }
+      const allowedMime = ['audio/webm', 'audio/ogg', 'audio/mp4', 'audio/wav', 'audio/mpeg'];
+      const cleanMime = typeof mimeType === 'string' ? mimeType.split(';')[0].trim() : 'audio/webm';
+      if (!allowedMime.includes(cleanMime)) {
+        res.status(400).json({ error: `Formato de áudio não suportado: ${cleanMime}` });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const response = await ai.models.generateContent({
+        model: 'gemini-3.5-transcribe',
+        contents: {
+          parts: [
+            { inlineData: { mimeType: cleanMime, data: audioBase64 } },
+            { text: 'Transcreva exatamente o que foi falado neste áudio. Retorne apenas a transcrição limpa.' },
+          ],
+        },
+      });
+
+      res.json({ text: (response.text ?? '').trim() });
+    } catch (err) {
+      const mapped = mapGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  app.post('/api/diagnostics/explain', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const { moduleTitle, moduleCategory, commandInput } = req.body ?? {};
+      if (typeof moduleTitle !== 'string' || moduleTitle.trim().length < 2 || moduleTitle.length > 240) {
+        res.status(400).json({ error: 'Selecione um módulo ou comando válido para explicação.' });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Explique no estilo de um terminal técnico objetivo (em português brasileiro, 4 a 7 linhas) o funcionamento legítimo, defensivo e educacional do seguinte módulo/comando de diagnóstico:
+Título: ${moduleTitle}
+Categoria: ${typeof moduleCategory === 'string' ? moduleCategory : 'Diagnóstico de Rede'}
+Entrada: ${typeof commandInput === 'string' ? commandInput : 'N/A'}`,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+
+      res.json({ explanation: response.text ?? '' });
+    } catch (err) {
+      const mapped = mapGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  // Site, App, Store, Church, Clinic, Event, Management Panel, Document & Subdomain Builder
+  app.post('/api/sites/generate', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const { prompt, includeSignupForm, templateType, subdomain: requestedSubdomain, modeTier } = req.body ?? {};
+      if (typeof prompt !== 'string' || prompt.trim().length < 5 || prompt.length > 2500) {
+        res.status(400).json({ error: 'Descreva o site ou app que deseja construir (mínimo 5 caracteres).' });
+        return;
+      }
+
+      const resolvedTier: 'basic' | 'advanced' = modeTier === 'basic' ? 'basic' : 'advanced';
+      const billingCheck = getOrCreateBilling(req.authUser!.uid, req.authUser!.email, req.authUser!.displayName);
+      if (resolvedTier === 'advanced' && !isAdvancedAuthorizedForUser(req, req.authUser!, billingCheck)) {
+        res.status(403).json({
+          error: 'Modo Avançado bloqueado. Informe a senha liberada pelo Administrador no Painel.',
+          advancedLocked: true,
+        });
+        return;
+      }
+
+      const quota = canGenerateLinkForUser(req, req.authUser!, resolvedTier);
+      if (!quota.allowed) {
+        res.status(402).json(buildPaymentRequiredBody(quota.billing.linksUsed));
+        return;
+      }
+
+      const resolvedTemplate: SiteTemplateType =
+        typeof templateType === 'string' && VALID_TEMPLATE_TYPES.has(templateType as SiteTemplateType)
+          ? (templateType as SiteTemplateType)
+          : 'landing';
+
+      const ai = getGeminiClient();
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Crie a estrutura completa em português brasileiro para o seguinte projeto do tipo "${resolvedTemplate}":\n\n"${prompt.trim()}"\n\nSe for painel de gerenciamento (management_panel), inclua 3 módulos operacionais objetivos nas seções (ex: Cadastro e Login de Equipe/Clientes, Controle Diário/Estoque e Relatórios/Caixa). Se for loja (ecommerce_store), crie de 3 a 6 produtos realistas com preço em centavos (priceCents). Se for documento de receita (prescription_doc) ou recibo de compra e venda (sales_receipt), preencha issuerName e defaultInstructions detalhadas.`,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              subtitle: { type: Type.STRING },
+              suggestedSubdomain: { type: Type.STRING },
+              badgeLabel: { type: Type.STRING },
+              accentColor: { type: Type.STRING },
+              heroCta: { type: Type.STRING },
+              sections: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    heading: { type: Type.STRING },
+                    body: { type: Type.STRING },
+                  },
+                },
+              },
+              products: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    name: { type: Type.STRING },
+                    description: { type: Type.STRING },
+                    priceCents: { type: Type.NUMBER },
+                    category: { type: Type.STRING },
+                  },
+                },
+              },
+              issuerName: { type: Type.STRING },
+              issuerDocument: { type: Type.STRING },
+              defaultInstructions: { type: Type.STRING },
+              footerText: { type: Type.STRING },
+            },
+          },
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+        title?: string;
+        subtitle?: string;
+        suggestedSubdomain?: string;
+        badgeLabel?: string;
+        accentColor?: string;
+        heroCta?: string;
+        sections?: Array<{ heading?: string; body?: string }>;
+        products?: Array<{ name?: string; description?: string; priceCents?: number; category?: string }>;
+        issuerName?: string;
+        issuerDocument?: string;
+        defaultInstructions?: string;
+        footerText?: string;
+      };
+
+      const rawTitle = (parsed.title || 'Projeto Blubeck').slice(0, 160);
+      const subdomain = sanitizeSubdomain(
+        typeof requestedSubdomain === 'string' ? requestedSubdomain : parsed.suggestedSubdomain,
+        rawTitle
+      );
+      const slugBase = sanitizeSubdomain(rawTitle, 'pagina');
+      const slug = `${slugBase}-${crypto.randomBytes(3).toString('hex')}`;
+      const colorOk =
+        typeof parsed.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.accentColor)
+          ? parsed.accentColor
+          : '#06b6d4';
+
+      const products: StoreProductItem[] = Array.isArray(parsed.products)
+        ? parsed.products.slice(0, 12).map((p, idx) => ({
+            id: `prod_${idx + 1}_${crypto.randomBytes(2).toString('hex')}`,
+            name: String(p.name || `Produto ${idx + 1}`).slice(0, 120),
+            description: String(p.description || 'Produto disponível no catálogo online.').slice(0, 300),
+            priceCents:
+              typeof p.priceCents === 'number' && p.priceCents >= 100
+                ? Math.round(p.priceCents)
+                : (idx + 1) * 5990,
+            category: String(p.category || 'Loja').slice(0, 50),
+          }))
+        : [];
+
+      const site: StoredSite = {
+        slug,
+        subdomain,
+        templateType: resolvedTemplate,
+        ownerId: req.authUser!.uid,
+        title: rawTitle,
+        subtitle: (parsed.subtitle || 'Atendimento, cadastro e soluções personalizadas.').slice(0, 500),
+        badgeLabel: (parsed.badgeLabel || 'Blubeck Studio').slice(0, 60),
+        accentColor: colorOk,
+        heroCta: (parsed.heroCta || 'Realizar Cadastro').slice(0, 60),
+        sections: (Array.isArray(parsed.sections) ? parsed.sections : []).slice(0, 6).map((s) => ({
+          heading: String(s.heading || 'Destaque').slice(0, 140),
+          body: String(s.body || '').slice(0, 1200),
+        })),
+        products,
+        documentMeta: {
+          issuerName: String(parsed.issuerName || rawTitle).slice(0, 120),
+          issuerDocument: String(parsed.issuerDocument || 'Registro Blubeck').slice(0, 80),
+          referenceCode: slug.toUpperCase(),
+          defaultInstructions: String(parsed.defaultInstructions || parsed.subtitle || '').slice(0, 1500),
+        },
+        includeSignupForm:
+          resolvedTemplate === 'prescription_doc' ||
+          resolvedTemplate === 'sales_receipt' ||
+          resolvedTemplate === 'auth_portal'
+            ? Boolean(includeSignupForm === true)
+            : includeSignupForm !== false,
+        footerText: (parsed.footerText || 'Desenvolvido na plataforma Blubeck.').slice(0, 200),
+        createdAt: new Date().toISOString(),
+      };
+
+      generatedSitesBySlug.set(slug, site);
+      siteLeadsBySlug.set(slug, []);
+      siteOrdersBySlug.set(slug, []);
+      siteManagementRecordsBySlug.set(slug, []);
+
+      quota.billing.linksUsed += 1;
+      quota.billing.updatedAt = new Date().toISOString();
+
+      res.status(201).json({
+        site,
+        billing: buildBillingPayload(req, req.authUser!, quota.billing),
+      });
+    } catch (err) {
+      const mapped = mapGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  app.get('/api/sites', requireAuth, (req: AuthedRequest, res) => {
+    const isAdmin = req.authUser!.role === 'admin';
+    const list = Array.from(generatedSitesBySlug.values())
+      .filter((s) => isAdmin || s.ownerId === req.authUser!.uid)
+      .map((s) => ({
+        ...s,
+        leadsCount: (siteLeadsBySlug.get(s.slug) || []).length,
+        ordersCount: (siteOrdersBySlug.get(s.slug) || []).length,
+      }))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    res.json({ sites: list });
+  });
+
+  app.get('/api/sites/:slug/leads', requireAuth, (req: AuthedRequest, res) => {
+    const slug = String(req.params.slug || '');
+    const site = generatedSitesBySlug.get(slug);
+    if (!site) {
+      res.status(404).json({ error: 'Site não encontrado.' });
+      return;
+    }
+    if (site.ownerId !== req.authUser!.uid && req.authUser!.role !== 'admin') {
+      res.status(403).json({ error: 'Acesso negado aos cadastros deste site.' });
+      return;
+    }
+    res.json({
+      leads: siteLeadsBySlug.get(slug) || [],
+      orders: siteOrdersBySlug.get(slug) || [],
+    });
+  });
+
+  app.post('/api/sites/:slug/leads', (req, res) => {
+    const slug = String(req.params.slug || '');
+    const site = generatedSitesBySlug.get(slug);
+    if (!site) {
+      res.status(404).json({ error: 'Página não encontrada.' });
+      return;
+    }
+    const { name, email, phone, extraField, notes } = req.body ?? {};
+    if (typeof name !== 'string' || name.trim().length < 2 || name.length > 100) {
+      res.status(400).json({ error: 'Informe um nome válido.' });
+      return;
+    }
+    if (typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) || email.length > 180) {
+      res.status(400).json({ error: 'Informe um e-mail válido.' });
+      return;
+    }
+    const lead: StoredLead = {
+      id: `lead_${crypto.randomBytes(6).toString('hex')}`,
+      name: name.trim(),
+      email: email.trim().toLowerCase(),
+      phone: typeof phone === 'string' ? phone.trim().slice(0, 40) : '',
+      extraField: typeof extraField === 'string' ? extraField.trim().slice(0, 120) : '',
+      notes: typeof notes === 'string' ? notes.trim().slice(0, 600) : '',
+      createdAt: new Date().toISOString(),
+    };
+    const existing = siteLeadsBySlug.get(slug) || [];
+    existing.unshift(lead);
+    siteLeadsBySlug.set(slug, existing.slice(0, 500));
+    res.status(201).json({ ok: true, leadId: lead.id });
+  });
+
+  app.post('/api/sites/:slug/orders', (req, res) => {
+    const slug = String(req.params.slug || '');
+    const site = generatedSitesBySlug.get(slug);
+    if (!site) {
+      res.status(404).json({ error: 'Loja não encontrada.' });
+      return;
+    }
+    const { buyerName, buyerEmail, buyerPhone, deliveryNotes, items } = req.body ?? {};
+    if (typeof buyerName !== 'string' || buyerName.trim().length < 2 || buyerName.length > 100) {
+      res.status(400).json({ error: 'Informe o nome completo do comprador.' });
+      return;
+    }
+    if (typeof buyerEmail !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(buyerEmail.trim())) {
+      res.status(400).json({ error: 'Informe um e-mail válido.' });
+      return;
+    }
+    if (!Array.isArray(items) || items.length === 0 || items.length > 30) {
+      res.status(400).json({ error: 'Carrinho vazio ou inválido.' });
+      return;
+    }
+
+    const catalogById = new Map((site.products || []).map((p) => [p.id, p]));
+    const cleanItems: StoredOrder['items'] = [];
+    let totalCents = 0;
+
+    for (const rawItem of items) {
+      if (!rawItem || typeof rawItem !== 'object') continue;
+      const itemId = String((rawItem as { productId?: string }).productId || '');
+      const qty = Math.max(1, Math.min(50, Math.round(Number((rawItem as { qty?: number }).qty || 1))));
+      const product = catalogById.get(itemId);
+      if (!product) continue;
+      cleanItems.push({
+        productId: product.id,
+        name: product.name,
+        qty,
+        priceCents: product.priceCents,
+      });
+      totalCents += product.priceCents * qty;
+    }
+
+    if (cleanItems.length === 0) {
+      res.status(400).json({ error: 'Nenhum produto válido selecionado.' });
+      return;
+    }
+
+    const order: StoredOrder = {
+      id: `ord_${crypto.randomBytes(6).toString('hex')}`,
+      buyerName: buyerName.trim(),
+      buyerEmail: buyerEmail.trim().toLowerCase(),
+      buyerPhone: typeof buyerPhone === 'string' ? buyerPhone.trim().slice(0, 40) : '',
+      deliveryNotes: typeof deliveryNotes === 'string' ? deliveryNotes.trim().slice(0, 300) : '',
+      items: cleanItems,
+      totalCents,
+      receiptCode: `REC-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+      createdAt: new Date().toISOString(),
+    };
+
+    const existing = siteOrdersBySlug.get(slug) || [];
+    existing.unshift(order);
+    siteOrdersBySlug.set(slug, existing.slice(0, 500));
+    res.status(201).json({ ok: true, order });
+  });
+
+  app.post('/api/sites/:slug/member-register', (req, res) => {
+    const slug = String(req.params.slug || '');
+    const site = generatedSitesBySlug.get(slug);
+    if (!site) {
+      res.status(404).json({ error: 'App não encontrado.' });
+      return;
+    }
+    const { name, email, password } = req.body ?? {};
+    if (typeof name !== 'string' || name.trim().length < 2 || name.length > 100) {
+      res.status(400).json({ error: 'Informe um nome válido.' });
+      return;
+    }
+    if (typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      res.status(400).json({ error: 'Informe um e-mail válido.' });
+      return;
+    }
+    if (typeof password !== 'string' || password.length < 6 || password.length > 128) {
+      res.status(400).json({ error: 'A senha deve ter no mínimo 6 caracteres.' });
+      return;
+    }
+
+    const normEmail = email.trim().toLowerCase();
+    const members = siteMembersBySlug.get(slug) || new Map<string, SiteMemberRecord>();
+    if (members.has(normEmail)) {
+      res.status(409).json({ error: 'Este e-mail já está cadastrado neste portal.' });
+      return;
+    }
+
+    const member: SiteMemberRecord = {
+      id: `mem_${crypto.randomBytes(5).toString('hex')}`,
+      name: name.trim(),
+      email: normEmail,
+      passwordHash: hashPassword(password),
+      createdAt: new Date().toISOString(),
+    };
+    members.set(normEmail, member);
+    siteMembersBySlug.set(slug, members);
+
+    const leads = siteLeadsBySlug.get(slug) || [];
+    leads.unshift({
+      id: member.id,
+      name: member.name,
+      email: member.email,
+      phone: '',
+      extraField: 'Cadastro via Portal Login/Registro',
+      notes: 'Conta criada no app gerado',
+      createdAt: member.createdAt,
+    });
+    siteLeadsBySlug.set(slug, leads.slice(0, 500));
+
+    res.status(201).json({ ok: true, member: { id: member.id, name: member.name, email: member.email } });
+  });
+
+  app.post('/api/sites/:slug/member-login', (req, res) => {
+    const slug = String(req.params.slug || '');
+    const site = generatedSitesBySlug.get(slug);
+    if (!site) {
+      res.status(404).json({ error: 'App não encontrado.' });
+      return;
+    }
+    const { email, password } = req.body ?? {};
+    if (typeof email !== 'string' || typeof password !== 'string') {
+      res.status(400).json({ error: 'Informe e-mail e senha.' });
+      return;
+    }
+    const members = siteMembersBySlug.get(slug);
+    const member = members?.get(email.trim().toLowerCase());
+    if (!member || !verifyPassword(password, member.passwordHash)) {
+      res.status(401).json({ error: 'E-mail ou senha inválidos.' });
+      return;
+    }
+    res.json({ ok: true, member: { id: member.id, name: member.name, email: member.email } });
+  });
+
+  app.get('/api/sites/:slug/management-records', (req, res) => {
+    const slug = String(req.params.slug || '');
+    const site = generatedSitesBySlug.get(slug);
+    if (!site) {
+      res.status(404).json({ error: 'Painel não encontrado.' });
+      return;
+    }
+    res.json({ records: siteManagementRecordsBySlug.get(slug) || [] });
+  });
+
+  app.post('/api/sites/:slug/management-records', (req, res) => {
+    const slug = String(req.params.slug || '');
+    const site = generatedSitesBySlug.get(slug);
+    if (!site) {
+      res.status(404).json({ error: 'Painel não encontrado.' });
+      return;
+    }
+    const { category, title, reference, amount } = req.body ?? {};
+    if (typeof title !== 'string' || title.trim().length < 2 || title.length > 160) {
+      res.status(400).json({ error: 'Informe a descrição do lançamento (mín. 2 caracteres).' });
+      return;
+    }
+    const rec: ManagementRecord = {
+      id: `rec_${crypto.randomBytes(5).toString('hex')}`,
+      category: typeof category === 'string' && category.trim() ? category.trim().slice(0, 60) : 'Geral',
+      title: title.trim(),
+      reference: typeof reference === 'string' ? reference.trim().slice(0, 120) : '',
+      amount: typeof amount === 'string' ? amount.trim().slice(0, 60) : '',
+      status: 'Ativo',
+      createdAt: new Date().toISOString(),
+    };
+    const list = siteManagementRecordsBySlug.get(slug) || [];
+    list.unshift(rec);
+    siteManagementRecordsBySlug.set(slug, list.slice(0, 500));
+    res.status(201).json({ ok: true, record: rec });
+  });
+
+  // Billing, 3-Link Quota & R$100/mo PIX Payment Unlock Requests
+  app.get('/api/billing/status', requireAuth, (req: AuthedRequest, res) => {
+    const billing = getOrCreateBilling(req.authUser!.uid, req.authUser!.email, req.authUser!.displayName);
+    res.json(buildBillingPayload(req, req.authUser!, billing));
+  });
+
+  app.post('/api/billing/request-unlock', requireAuth, (req: AuthedRequest, res) => {
+    const { requestedTier, paymentReference } = req.body ?? {};
+    const tier: 'basic' | 'advanced' | 'both' =
+      requestedTier === 'basic' || requestedTier === 'advanced' || requestedTier === 'both'
+        ? requestedTier
+        : 'both';
+    const refText = typeof paymentReference === 'string' ? paymentReference.trim().slice(0, 160) : '';
+    if (refText.length < 3) {
+      res.status(400).json({ error: 'Informe o código/comprovante PIX ou observação do pagamento (mín. 3 caracteres).' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const requestId = `pay_${crypto.randomBytes(6).toString('hex')}`;
+    const paymentReq: ServerPaymentRequest = {
+      requestId,
+      ownerId: req.authUser!.uid,
+      userEmail: req.authUser!.email,
+      userName: req.authUser!.displayName,
+      requestedTier: tier,
+      amountBrl: MONTHLY_PLAN_BRL,
+      recipientCpf: ADMIN_PIX_CPF,
+      paymentReference: refText,
+      status: 'pending',
+      createdAt: now,
+      updatedAt: now,
+    };
+    paymentRequestsById.set(requestId, paymentReq);
+
+    const billing = getOrCreateBilling(req.authUser!.uid, req.authUser!.email, req.authUser!.displayName);
+    if (!billing.basicUnlocked && !billing.advancedUnlocked) {
+      billing.subscriptionStatus = 'pending_payment';
+    }
+    billing.updatedAt = now;
+
+    const tierLabel = tier === 'basic' ? 'Área Básica (30%)' : tier === 'advanced' ? 'Modo Avançado (100%)' : 'Básico + Avançado';
+    const whatsMsg = `Olá ${ADMIN_RECIPIENT_NAME}! Solicitação de liberação Blubeck (R$ ${MONTHLY_PLAN_BRL}/mês via PIX CPF ${ADMIN_PIX_CPF}):\nUsuário: ${req.authUser!.displayName}\nE-mail: ${req.authUser!.email}\nPlano: ${tierLabel}\nComprovante/Ref: ${refText}`;
+    const adminWhatsAppUrl = `https://wa.me/${ADMIN_WHATSAPP_NUMBER}?text=${encodeURIComponent(whatsMsg)}`;
+
+    res.status(201).json({
+      request: paymentReq,
+      adminWhatsAppUrl,
+      billing: buildBillingPayload(req, req.authUser!, billing),
+    });
+  });
+
+  // Serve generated sites/apps on /s/:subdomain/:slug and /site/:slug
+  app.get('/s/:subdomain/:slug', (req, res) => {
+    const slug = String(req.params.slug || '');
+    const site = generatedSitesBySlug.get(slug);
+    if (!site) {
+      res.status(404).send('<!doctype html><html lang="pt-BR"><body style="font-family:sans-serif;background:#07090e;color:#f1f5f9;display:flex;align-items:center;justify-content:center;min-height:100vh;"><p>Subdomínio ou página não encontrada nesta sessão.</p></body></html>');
+      return;
+    }
+    res.type('html').send(renderGeneratedSiteHtml(site));
+  });
+
+  app.get('/site/:slug', (req, res) => {
+    const slug = String(req.params.slug || '');
+    const site = generatedSitesBySlug.get(slug);
+    if (!site) {
+      res.status(404).send('<!doctype html><html lang="pt-BR"><body style="font-family:sans-serif;background:#07090e;color:#f1f5f9;display:flex;align-items:center;justify-content:center;min-height:100vh;"><p>Página não encontrada nesta sessão.</p></body></html>');
+      return;
+    }
+    res.type('html').send(renderGeneratedSiteHtml(site));
+  });
+
+  // Client API & Access Token Issuance
+  app.post('/api/client-apis/issue', requireAuth, (req: AuthedRequest, res) => {
+    const { clientName, siteSlug, scopes } = req.body ?? {};
+    if (typeof clientName !== 'string' || clientName.trim().length < 2 || clientName.length > 120) {
+      res.status(400).json({ error: 'Informe o nome do cliente ou aplicativo (mín. 2 caracteres).' });
+      return;
+    }
+    const cleanSlug = typeof siteSlug === 'string' && siteSlug.trim() ? siteSlug.trim().slice(0, 120) : 'geral';
+    if (cleanSlug !== 'geral') {
+      const site = generatedSitesBySlug.get(cleanSlug);
+      if (site && site.ownerId !== req.authUser!.uid && req.authUser!.role !== 'admin') {
+        res.status(403).json({ error: 'Você não possui permissão neste site/app.' });
+        return;
+      }
+    }
+
+    const tokenId = `tok_${crypto.randomBytes(8).toString('hex')}`;
+    const rawApiKey = `blb_api_${crypto.randomBytes(18).toString('hex')}`;
+    const rawAccessToken = `blb_tok_${crypto.randomBytes(20).toString('hex')}`;
+
+    const record: ClientApiCredentialRecord = {
+      tokenId,
+      ownerId: req.authUser!.uid,
+      clientName: clientName.trim(),
+      siteSlug: cleanSlug,
+      apiKeyHash: sha256Hex(rawApiKey),
+      accessTokenHash: sha256Hex(rawAccessToken),
+      apiPrefix: rawApiKey.slice(0, 14),
+      tokenPrefix: rawAccessToken.slice(0, 14),
+      scopes:
+        typeof scopes === 'string' && scopes.trim()
+          ? scopes.trim().slice(0, 200)
+          : 'ai:hydrogen,sites:read,orders:read',
+      status: 'active',
+      usageCount: 0,
+      createdAt: new Date().toISOString(),
+    };
+
+    clientApisById.set(tokenId, record);
+
+    const { apiKeyHash: _k, accessTokenHash: _t, ...publicRecord } = record;
+    res.status(201).json({
+      record: publicRecord,
+      clientApiKey: rawApiKey,
+      accessToken: rawAccessToken,
+      endpointAiUrl: '/api/v1/client/ai',
+      endpointDataUrl: '/api/v1/client/data',
+    });
+  });
+
+  app.get('/api/client-apis', requireAuth, (req: AuthedRequest, res) => {
+    const isAdmin = req.authUser!.role === 'admin';
+    const list = Array.from(clientApisById.values())
+      .filter((item) => isAdmin || item.ownerId === req.authUser!.uid)
+      .map(({ apiKeyHash: _k, accessTokenHash: _t, ...pub }) => pub)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    res.json({ apis: list });
+  });
+
+  app.post('/api/client-apis/revoke', requireAuth, (req: AuthedRequest, res) => {
+    const { tokenId } = req.body ?? {};
+    if (typeof tokenId !== 'string' || !clientApisById.has(tokenId)) {
+      res.status(404).json({ error: 'Token não encontrado.' });
+      return;
+    }
+    const rec = clientApisById.get(tokenId)!;
+    if (rec.ownerId !== req.authUser!.uid && req.authUser!.role !== 'admin') {
+      res.status(403).json({ error: 'Acesso negado.' });
+      return;
+    }
+    rec.status = 'revoked';
+    res.json({ ok: true, tokenId });
+  });
+
+  function authenticateClientApi(req: Request): ClientApiCredentialRecord | null {
+    const rawKey = typeof req.headers['x-blubeck-api-key'] === 'string' ? req.headers['x-blubeck-api-key'].trim() : '';
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const rawToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!rawKey || !rawToken) return null;
+
+    const keyHash = sha256Hex(rawKey);
+    const tokHash = sha256Hex(rawToken);
+    for (const rec of clientApisById.values()) {
+      if (rec.status !== 'active') continue;
+      const kOk = crypto.timingSafeEqual(Buffer.from(keyHash), Buffer.from(rec.apiKeyHash));
+      const tOk = crypto.timingSafeEqual(Buffer.from(tokHash), Buffer.from(rec.accessTokenHash));
+      if (kOk && tOk) return rec;
+    }
+    return null;
+  }
+
+  app.post('/api/v1/client/ai', async (req, res) => {
+    const clientCred = authenticateClientApi(req);
+    if (!clientCred) {
+      res.status(401).json({ error: 'API Key ou Access Token do cliente inválido ou revogado.' });
+      return;
+    }
+    try {
+      const { prompt, model } = req.body ?? {};
+      if (typeof prompt !== 'string' || prompt.trim().length < 2 || prompt.length > 8000) {
+        res.status(400).json({ error: 'Envie um prompt válido (2 a 8000 caracteres).' });
+        return;
+      }
+      clientCred.usageCount += 1;
+      const result = await executeAiWorkflow({
+        ownerId: clientCred.ownerId,
+        messages: [{ role: 'user', content: prompt.trim() }],
+        model: typeof model === 'string' ? model : 'gemini-4-hydrogen',
+      });
+      res.json({
+        ok: true,
+        clientName: clientCred.clientName,
+        model: result.model,
+        text: result.text,
+      });
+    } catch (err) {
+      const mapped = mapGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  app.get('/api/v1/client/data', (req, res) => {
+    const clientCred = authenticateClientApi(req);
+    if (!clientCred) {
+      res.status(401).json({ error: 'API Key ou Access Token do cliente inválido ou revogado.' });
+      return;
+    }
+    clientCred.usageCount += 1;
+    const site = clientCred.siteSlug !== 'geral' ? generatedSitesBySlug.get(clientCred.siteSlug) : undefined;
+    res.json({
+      ok: true,
+      clientName: clientCred.clientName,
+      site: site || null,
+      leads: site ? siteLeadsBySlug.get(site.slug) || [] : [],
+      orders: site ? siteOrdersBySlug.get(site.slug) || [] : [],
+    });
+  });
+
+  // Full Backup Export & Restore
+  app.get('/api/backup/export', requireAuth, (req: AuthedRequest, res) => {
+    const uid = req.authUser!.uid;
+    const isAdmin = req.authUser!.role === 'admin';
+    const userSites = Array.from(generatedSitesBySlug.values()).filter(
+      (s) => isAdmin || s.ownerId === uid
+    );
+    const leadsBySlug: Record<string, StoredLead[]> = {};
+    const ordersBySlug: Record<string, StoredOrder[]> = {};
+    let totalLeads = 0;
+    let totalOrders = 0;
+
+    for (const s of userSites) {
+      const l = siteLeadsBySlug.get(s.slug) || [];
+      const o = siteOrdersBySlug.get(s.slug) || [];
+      leadsBySlug[s.slug] = l;
+      ordersBySlug[s.slug] = o;
+      totalLeads += l.length;
+      totalOrders += o.length;
+    }
+
+    const userApis = Array.from(clientApisById.values())
+      .filter((a) => isAdmin || a.ownerId === uid)
+      .map(({ apiKeyHash: _k, accessTokenHash: _t, ...pub }) => pub);
+
+    res.json({
+      version: '1.0',
+      exportedAt: new Date().toISOString(),
+      ownerId: uid,
+      counts: {
+        sites: userSites.length,
+        leads: totalLeads,
+        orders: totalOrders,
+        apis: userApis.length,
+      },
+      sites: userSites,
+      leadsBySlug,
+      ordersBySlug,
+      clientApis: userApis,
+    });
+  });
+
+  app.post('/api/backup/restore', requireAuth, (req: AuthedRequest, res) => {
+    const { sites, leadsBySlug, ordersBySlug } = req.body ?? {};
+    if (!Array.isArray(sites) || sites.length > 200) {
+      res.status(400).json({ error: 'Arquivo de backup inválido (lista de sites ausente ou acima de 200 itens).' });
+      return;
+    }
+
+    let restoredSites = 0;
+    for (const raw of sites) {
+      if (!raw || typeof raw !== 'object') continue;
+      const r = raw as Record<string, unknown>;
+      const slug = typeof r.slug === 'string' ? sanitizeSubdomain(r.slug, 'restaurado') : '';
+      const title = typeof r.title === 'string' ? r.title.slice(0, 160) : '';
+      if (!slug || !title) continue;
+
+      const templateType: SiteTemplateType =
+        typeof r.templateType === 'string' && VALID_TEMPLATE_TYPES.has(r.templateType as SiteTemplateType)
+          ? (r.templateType as SiteTemplateType)
+          : 'landing';
+
+      const restored: StoredSite = {
+        slug,
+        subdomain: sanitizeSubdomain(typeof r.subdomain === 'string' ? r.subdomain : slug, title),
+        templateType,
+        ownerId: req.authUser!.uid,
+        title,
+        subtitle: typeof r.subtitle === 'string' ? r.subtitle.slice(0, 500) : '',
+        accentColor:
+          typeof r.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(r.accentColor)
+            ? r.accentColor
+            : '#06b6d4',
+        badgeLabel: typeof r.badgeLabel === 'string' ? r.badgeLabel.slice(0, 60) : 'Restaurado',
+        heroCta: typeof r.heroCta === 'string' ? r.heroCta.slice(0, 60) : 'Acessar',
+        sections: Array.isArray(r.sections)
+          ? r.sections.slice(0, 6).map((s) => ({
+              heading: String((s as { heading?: string })?.heading || 'Seção').slice(0, 140),
+              body: String((s as { body?: string })?.body || '').slice(0, 1500),
+            }))
+          : [],
+        products: Array.isArray(r.products)
+          ? r.products.slice(0, 12).map((p, idx) => ({
+              id: String((p as { id?: string })?.id || `prod_${idx}`),
+              name: String((p as { name?: string })?.name || 'Produto').slice(0, 120),
+              description: String((p as { description?: string })?.description || '').slice(0, 300),
+              priceCents: Math.max(100, Math.round(Number((p as { priceCents?: number })?.priceCents || 4990))),
+              category: String((p as { category?: string })?.category || 'Loja').slice(0, 50),
+            }))
+          : [],
+        includeSignupForm: Boolean(r.includeSignupForm !== false),
+        footerText: typeof r.footerText === 'string' ? r.footerText.slice(0, 200) : 'Blubeck Backup',
+        createdAt: typeof r.createdAt === 'string' ? r.createdAt : new Date().toISOString(),
+      };
+      generatedSitesBySlug.set(slug, restored);
+      restoredSites += 1;
+
+      if (leadsBySlug && typeof leadsBySlug === 'object' && Array.isArray((leadsBySlug as Record<string, unknown>)[slug])) {
+        const rawLeads = (leadsBySlug as Record<string, unknown[]>)[slug].slice(0, 500);
+        siteLeadsBySlug.set(
+          slug,
+          rawLeads
+            .filter((l): l is StoredLead => Boolean(l) && typeof l === 'object' && typeof (l as StoredLead).email === 'string')
+            .map((l) => ({
+              id: String(l.id || `lead_${crypto.randomBytes(4).toString('hex')}`),
+              name: String(l.name || 'Cliente').slice(0, 100),
+              email: String(l.email).slice(0, 180),
+              phone: String(l.phone || '').slice(0, 40),
+              extraField: String(l.extraField || '').slice(0, 120),
+              notes: String(l.notes || '').slice(0, 600),
+              createdAt: String(l.createdAt || new Date().toISOString()),
+            }))
+        );
+      }
+
+      if (ordersBySlug && typeof ordersBySlug === 'object' && Array.isArray((ordersBySlug as Record<string, unknown>)[slug])) {
+        const rawOrders = (ordersBySlug as Record<string, unknown[]>)[slug].slice(0, 500);
+        siteOrdersBySlug.set(slug, rawOrders as StoredOrder[]);
+      }
+    }
+
+    res.json({ ok: true, restoredSites });
+  });
+
+  // Admin Authentication
+  app.get('/api/admin/status', async (req: AuthedRequest, res) => {
+    const envAdmin = Boolean(process.env.ADMIN_PASSCODE && process.env.ADMIN_PASSCODE.trim().length > 0);
+    const envMaster = Boolean(process.env.ADMIN_MASTER_PASSCODE && process.env.ADMIN_MASTER_PASSCODE.trim().length > 0);
+    const hasAdminSecret = envAdmin || claimedAdminPasscodeHash !== null;
+    const hasMasterSecret = envMaster || claimedMasterPasscodeHash !== null;
+
+    let isAdminCaller = false;
+    const authHeader = req.headers.authorization;
+    if (authHeader?.startsWith('Bearer ')) {
+      const token = authHeader.slice(7).trim();
+      const session = verifySessionToken(token);
+      if (session?.role === 'admin') isAdminCaller = true;
+      else {
+        const fb = await verifyFirebaseIdToken(token);
+        if (fb?.role === 'admin') isAdminCaller = true;
+      }
+    }
+
+    res.json({
+      hasAdminSecret,
+      hasMasterSecret,
+      isAdminCaller,
+      bootstrapAdminEmail: ADMIN_BOOTSTRAP_EMAIL,
+      adminWhatsApp: ADMIN_WHATSAPP_NUMBER,
+    });
+  });
+
+  app.post('/api/admin/claim', (req, res) => {
+    const envAdmin = process.env.ADMIN_PASSCODE?.trim();
+    const envMaster = process.env.ADMIN_MASTER_PASSCODE?.trim();
+    if ((envAdmin || claimedAdminPasscodeHash) && (envMaster || claimedMasterPasscodeHash)) {
+      res.status(409).json({ error: 'As senhas administrativas já foram configuradas.' });
+      return;
+    }
+
+    const { passcode, masterPasscode } = req.body ?? {};
+    const wantsPrimary = typeof passcode === 'string' && passcode.length > 0;
+    const wantsMaster = typeof masterPasscode === 'string' && masterPasscode.length > 0;
+
+    if (!wantsPrimary && !wantsMaster) {
+      res.status(400).json({ error: 'Informe pelo menos uma senha administrativa (mín. 6 caracteres).' });
+      return;
+    }
+    if (wantsPrimary && (passcode.length < 6 || passcode.length > 128)) {
+      res.status(400).json({ error: 'A senha do administrador deve ter entre 6 e 128 caracteres.' });
+      return;
+    }
+    if (wantsMaster && (masterPasscode.length < 6 || masterPasscode.length > 128)) {
+      res.status(400).json({ error: 'A senha Master deve ter entre 6 e 128 caracteres.' });
+      return;
+    }
+
+    if (wantsPrimary && !envAdmin && !claimedAdminPasscodeHash) {
+      claimedAdminPasscodeHash = hashPassword(passcode);
+    }
+    if (wantsMaster && !envMaster && !claimedMasterPasscodeHash) {
+      claimedMasterPasscodeHash = hashPassword(masterPasscode);
+    }
+
+    const adminToken = createSessionToken({
+      uid: 'local_admin',
+      email: 'admin@blubeck.local',
+      displayName: 'Administrador Blubeck',
+      role: 'admin',
+      provider: 'admin_passcode',
+      exp: Date.now() + 12 * 60 * 60 * 1000,
+    });
+    res.json({ token: adminToken });
+  });
+
+  app.post('/api/admin/login', (req, res) => {
+    const { passcode, authOption } = req.body ?? {};
+    if (typeof passcode !== 'string' || passcode.length === 0) {
+      res.status(400).json({ error: 'Informe a senha selecionada.' });
+      return;
+    }
+
+    let valid = false;
+    if (authOption === 'master') {
+      const envMaster = process.env.ADMIN_MASTER_PASSCODE?.trim();
+      if (envMaster) {
+        const a = Buffer.from(passcode, 'utf8');
+        const b = Buffer.from(envMaster, 'utf8');
+        valid = a.length === b.length && crypto.timingSafeEqual(a, b);
+      } else if (claimedMasterPasscodeHash) {
+        valid = verifyPassword(passcode, claimedMasterPasscodeHash);
+      }
+    } else {
+      const envAdmin = process.env.ADMIN_PASSCODE?.trim();
+      if (envAdmin) {
+        const a = Buffer.from(passcode, 'utf8');
+        const b = Buffer.from(envAdmin, 'utf8');
+        valid = a.length === b.length && crypto.timingSafeEqual(a, b);
+      } else if (claimedAdminPasscodeHash) {
+        valid = verifyPassword(passcode, claimedAdminPasscodeHash);
+      }
+    }
+
+    if (!valid) {
+      res.status(401).json({ error: 'Credencial administrativa inválida.' });
+      return;
+    }
+
+    const adminToken = createSessionToken({
+      uid: 'local_admin',
+      email: 'admin@blubeck.local',
+      displayName: authOption === 'master' ? 'Administrador Master' : 'Administrador Blubeck',
+      role: 'admin',
+      provider: 'admin_passcode',
+      exp: Date.now() + 12 * 60 * 60 * 1000,
+    });
+    res.json({ token: adminToken });
+  });
+
+  app.get('/api/admin/users', requireAuth, requireAdmin, (_req: AuthedRequest, res) => {
+    const list = Array.from(localUsersByEmail.values()).map(({ passwordHash: _ignored, ...safe }) => {
+      const b = userBillingByUid.get(safe.uid);
+      return {
+        ...safe,
+        linksUsed: b?.linksUsed ?? 0,
+        basicUnlocked: b?.basicUnlocked ?? false,
+        advancedUnlocked: b?.advancedUnlocked ?? false,
+        subscriptionStatus: b?.subscriptionStatus ?? 'free',
+        planExpiresAt: b?.planExpiresAt ?? null,
+      };
+    });
+    res.json({ users: list });
+  });
+
+  app.get('/api/admin/billing', requireAuth, requireAdmin, (_req: AuthedRequest, res) => {
+    const requests = Array.from(paymentRequestsById.values()).sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt)
+    );
+    const billings = Array.from(userBillingByUid.values());
+    const advancedCodes = Array.from(issuedAdvancedCodes.values()).sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt)
+    );
+    res.json({ requests, billings, advancedCodes });
+  });
+
+  app.post('/api/admin/set-user-access', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+    const { targetUid, targetEmail, targetName, accessTier, requestId, action } = req.body ?? {};
+    if (typeof targetUid !== 'string' || !targetUid.trim()) {
+      res.status(400).json({ error: 'Identificador do usuário (targetUid) inválido.' });
+      return;
+    }
+    const cleanUid = targetUid.trim();
+    const billing = getOrCreateBilling(
+      cleanUid,
+      typeof targetEmail === 'string' ? targetEmail : '',
+      typeof targetName === 'string' ? targetName : 'Usuário'
+    );
+    const now = new Date().toISOString();
+
+    if (action === 'reject') {
+      if (typeof requestId === 'string' && paymentRequestsById.has(requestId)) {
+        const reqRec = paymentRequestsById.get(requestId)!;
+        reqRec.status = 'rejected';
+        reqRec.reviewedBy = req.authUser!.email;
+        reqRec.updatedAt = now;
+      }
+      if (!billing.basicUnlocked && !billing.advancedUnlocked) {
+        billing.subscriptionStatus = 'free';
+      }
+      billing.updatedAt = now;
+      res.json({ ok: true, billing });
+      return;
+    }
+
+    const tier: 'basic' | 'advanced' | 'both' | 'none' =
+      accessTier === 'basic' || accessTier === 'advanced' || accessTier === 'both' || accessTier === 'none'
+        ? accessTier
+        : 'both';
+
+    const nextExpiry = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+
+    if (tier === 'none') {
+      billing.basicUnlocked = false;
+      billing.advancedUnlocked = false;
+      billing.subscriptionStatus = 'free';
+      billing.planExpiresAt = null;
+    } else if (tier === 'basic') {
+      billing.basicUnlocked = true;
+      billing.advancedUnlocked = false;
+      billing.subscriptionStatus = 'active_basic';
+      billing.planExpiresAt = nextExpiry;
+    } else if (tier === 'advanced') {
+      billing.basicUnlocked = false;
+      billing.advancedUnlocked = true;
+      billing.subscriptionStatus = 'active_advanced';
+      billing.planExpiresAt = nextExpiry;
+    } else {
+      billing.basicUnlocked = true;
+      billing.advancedUnlocked = true;
+      billing.subscriptionStatus = 'active_all';
+      billing.planExpiresAt = nextExpiry;
+    }
+    billing.updatedAt = now;
+
+    if (typeof requestId === 'string' && paymentRequestsById.has(requestId)) {
+      const reqRec = paymentRequestsById.get(requestId)!;
+      reqRec.status = 'approved';
+      reqRec.reviewedBy = req.authUser!.email;
+      reqRec.updatedAt = now;
+    }
+
+    res.json({ ok: true, billing });
+  });
+
+  app.post('/api/admin/generate-advanced-password', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+    const { targetEmail, targetName } = req.body ?? {};
+    const cleanName =
+      typeof targetName === 'string' && targetName.trim() ? targetName.trim().slice(0, 100) : 'Cliente';
+    const cleanEmail =
+      typeof targetEmail === 'string' && targetEmail.includes('@') ? targetEmail.trim().toLowerCase() : '';
+
+    const advancedPassword = generateSignedAdvancedCode();
+    const codeId = `adv_${crypto.randomBytes(4).toString('hex')}`;
+    const record: IssuedAdvancedPasscode = {
+      codeId,
+      codePreview: advancedPassword,
+      targetEmail: cleanEmail || 'Uso Individual',
+      targetName: cleanName,
+      issuedBy: req.authUser!.email,
+      createdAt: new Date().toISOString(),
+    };
+    issuedAdvancedCodes.set(codeId, record);
+
+    const subject = 'Sua senha de liberação do Modo Avançado · Blubeck Neural AI';
+    const body = `Olá ${cleanName},\n\nSua senha de liberação para o Modo Avançado (10.000 opções de gerenciamento + 2M de opções) na plataforma Blubeck Neural AI foi liberada pelo Administrador:\n\nSenha do Modo Avançado: ${advancedPassword}\n\nClique em "Modo Avançado" dentro da plataforma e informe esta senha.`;
+    const mailtoUrl = cleanEmail
+      ? `mailto:${encodeURIComponent(cleanEmail)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
+      : '';
+    const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(body)}`;
+
+    res.status(201).json({
+      codeId,
+      advancedPassword,
+      targetEmail: cleanEmail,
+      targetName: cleanName,
+      mailtoUrl,
+      whatsappUrl,
+    });
+  });
+
+  app.post('/api/admin/generate-password', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+    const { email, displayName } = req.body ?? {};
+    if (typeof email !== 'string' || !email.includes('@')) {
+      res.status(400).json({ error: 'Informe um e-mail de usuário válido.' });
+      return;
+    }
+    const normEmail = email.trim().toLowerCase();
+    const generatedPassword = `Blu@${crypto.randomBytes(4).toString('hex')}!`;
+    const now = new Date().toISOString();
+
+    let record = localUsersByEmail.get(normEmail);
+    if (record) {
+      record.passwordHash = hashPassword(generatedPassword);
+      record.accountStatus = 'active';
+      record.adminIssuedLogin = true;
+      record.updatedAt = now;
+    } else {
+      record = {
+        uid: `usr_${crypto.randomBytes(10).toString('hex')}`,
+        displayName:
+          typeof displayName === 'string' && displayName.trim()
+            ? displayName.trim().slice(0, 100)
+            : normEmail.split('@')[0],
+        email: normEmail,
+        passwordHash: hashPassword(generatedPassword),
+        authProvider: 'email',
+        role: 'user',
+        accountStatus: 'active',
+        adminIssuedLogin: true,
+        captchaVerified: true,
+        termsAccepted: true,
+        termsAcceptedAt: now,
+        deviceSummary: 'Senha emitida pelo Admin',
+        lastIp: '-',
+        lastRegion: '-',
+        createdAt: now,
+        updatedAt: now,
+      };
+      localUsersByEmail.set(normEmail, record);
+    }
+
+    const subject = 'Seu acesso e senha na plataforma Blubeck Neural AI';
+    const body = `Olá ${record.displayName},\n\nSeu acesso na plataforma Blubeck Neural AI foi liberado!\n\nE-mail: ${record.email}\nSenha gerada: ${generatedPassword}\n\nAcesse a plataforma e utilize estes dados na aba de Login.`;
+    const mailtoUrl = `mailto:${encodeURIComponent(record.email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+
+    res.json({
+      email: record.email,
+      displayName: record.displayName,
+      generatedPassword,
+      mailtoUrl,
+      accountStatus: record.accountStatus,
+    });
+  });
+
+  app.post('/api/admin/analyze-alerts', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const { usersSnapshot } = req.body ?? {};
+      const safeUsers = Array.isArray(usersSnapshot) ? usersSnapshot.slice(0, 50) : [];
+      const summaryStats = {
+        totalUsers: safeUsers.length,
+        pendingPasswords: safeUsers.filter((u) => u?.accountStatus === 'pending_password').length,
+        googleCount: safeUsers.filter((u) => u?.authProvider === 'google').length,
+        emailCount: safeUsers.filter((u) => u?.authProvider === 'email').length,
+        allCaptchaVerified: safeUsers.every((u) => u?.captchaVerified === true),
+        allTermsAccepted: safeUsers.every((u) => u?.termsAccepted === true),
+        uniqueRegions: Array.from(new Set(safeUsers.map((u) => String(u?.lastRegion || 'Desconhecida')))).slice(0, 10),
+        uniqueDevices: Array.from(new Set(safeUsers.map((u) => String(u?.deviceSummary || 'Navegador')))).slice(0, 10),
+      };
+
+      const ai = getGeminiClient();
+      const { response } = await generateResilientContent({
+        ai,
+        primaryModel: 'gemini-3.1-flash-lite',
+        contents: `Analise estas métricas reais de cadastros e sessões consentidas do painel administrativo Blubeck e gere um resumo conciso em português brasileiro com 3 alertas/recomendações operacionais em tempo real:\n${JSON.stringify(summaryStats, null, 2)}`,
+      });
+
+      res.json({
+        analysis: response.text ?? '',
+        stats: summaryStats,
+        generatedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      const mapped = mapGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'Rota da API Blubeck não encontrada.' });
+  });
+
+  app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    const msg = err instanceof Error ? err.message : 'Erro interno no servidor Blubeck.';
+    if (req.path.startsWith('/api')) {
+      res.status(500).json({ error: msg });
+      return;
+    }
+    res.status(500).send(msg);
+  });
+
+  return app;
+}

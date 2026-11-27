@@ -1,0 +1,486 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Registered user profile and consented session metadata for the Blubeck platform and Admin Dashboard.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 180
+        },
+        "authProvider": {
+          "type": "string",
+          "enum": ["google", "email"]
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "admin"]
+        },
+        "accountStatus": {
+          "type": "string",
+          "enum": ["active", "pending_password"]
+        },
+        "captchaVerified": {
+          "type": "boolean"
+        },
+        "termsAccepted": {
+          "type": "boolean"
+        },
+        "termsAcceptedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "deviceSummary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "lastIp": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "lastRegion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "linksCount": {
+          "type": "integer"
+        },
+        "basicUnlocked": {
+          "type": "boolean"
+        },
+        "advancedUnlocked": {
+          "type": "boolean"
+        },
+        "subscriptionStatus": {
+          "type": "string",
+          "enum": ["free", "pending_payment", "active_basic", "active_advanced", "active_all"]
+        },
+        "planExpiresAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "authProvider",
+        "role",
+        "captchaVerified",
+        "termsAccepted",
+        "termsAcceptedAt",
+        "deviceSummary",
+        "lastIp",
+        "lastRegion",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Trusted admin role assignment document.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 180
+        },
+        "grantedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "grantedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Blubeck AI chat conversation owned by a specific user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "title", "model", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Single message inside a Blubeck AI conversation.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"]
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16000
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "role", "content", "model", "createdAt"]
+    },
+    "DiagnosticLog": {
+      "title": "DiagnosticLog",
+      "description": "Consented network/device/DDD diagnostic log recorded by a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "queryLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "category", "queryLabel", "summary", "createdAt"]
+    },
+    "GeneratedSite": {
+      "title": "GeneratedSite",
+      "description": "AI-generated client webpage, store, document, or app metadata owned by creator.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subdomain": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 48,
+          "pattern": "^[a-z0-9\\-]+$"
+        },
+        "templateType": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 48
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "subtitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "slug", "title", "subtitle", "createdAt"]
+    },
+    "ClientApiToken": {
+      "title": "ClientApiToken",
+      "description": "Public metadata of an API key & access token issued for a client app or generated site.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tokenId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "siteSlug": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "apiPrefix": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "tokenPrefix": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "scopes": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "revoked"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "tokenId",
+        "clientName",
+        "siteSlug",
+        "apiPrefix",
+        "tokenPrefix",
+        "scopes",
+        "status",
+        "createdAt"
+      ]
+    },
+    "UserBackup": {
+      "title": "UserBackup",
+      "description": "Cloud backup metadata snapshot for a user's sites, apps, orders, and tokens.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "sitesCount": {
+          "type": "integer"
+        },
+        "tokensCount": {
+          "type": "integer"
+        },
+        "leadsCount": {
+          "type": "integer"
+        },
+        "ordersCount": {
+          "type": "integer"
+        },
+        "siteSlugs": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "label",
+        "sitesCount",
+        "tokensCount",
+        "leadsCount",
+        "ordersCount",
+        "siteSlugs",
+        "createdAt"
+      ]
+    },
+    "PaymentRequest": {
+      "title": "PaymentRequest",
+      "description": "Monthly R$ 100 PIX payment verification request for unlocking Basic or Advanced Blubeck access.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 180
+        },
+        "userName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "requestedTier": {
+          "type": "string",
+          "enum": ["basic", "advanced", "both"]
+        },
+        "amountBrl": {
+          "type": "integer"
+        },
+        "recipientCpf": {
+          "type": "string",
+          "minLength": 11,
+          "maxLength": 32
+        },
+        "paymentReference": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "reviewedBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "userEmail",
+        "userName",
+        "requestedTier",
+        "amountBrl",
+        "recipientCpf",
+        "paymentReference",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profiles and consented session audit records."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Explicit admin RBAC assignments."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "User-owned Blubeck AI chat sessions."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages belonging to a user-owned conversation."
+    },
+    "/diagnosticLogs/{logId}": {
+      "schema": { "$ref": "#/entities/DiagnosticLog" },
+      "description": "User-owned consented network and numbering diagnostic logs."
+    },
+    "/generatedSites/{siteId}": {
+      "schema": { "$ref": "#/entities/GeneratedSite" },
+      "description": "User-owned AI-generated client webpages, stores, and apps."
+    },
+    "/clientApiTokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/ClientApiToken" },
+      "description": "User-owned client API key & access token metadata."
+    },
+    "/backups/{backupId}": {
+      "schema": { "$ref": "#/entities/UserBackup" },
+      "description": "User-owned cloud backup metadata snapshots."
+    },
+    "/paymentRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PaymentRequest" },
+      "description": "User subscription payment requests reviewed by Master Admin."
+    }
+  }
+}

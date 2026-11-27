@@ -1,0 +1,6 @@
+{
+  "name": "Blubeck Neural AI",
+  "description": "Plataforma de inteligência artificial Blubeck com rede neural animada, terminal de diagnóstico transparente e painel administrativo.",
+  "requestFramePermissions": ["microphone", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

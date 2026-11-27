@@ -1,0 +1,349 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'princesabloxy123@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Entity validation blueprints
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'email', 'authProvider', 'role',
+        'captchaVerified', 'termsAccepted', 'termsAcceptedAt',
+        'deviceSummary', 'lastIp', 'lastRegion', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'displayName', 'email', 'authProvider', 'role', 'accountStatus',
+        'captchaVerified', 'termsAccepted', 'termsAcceptedAt',
+        'deviceSummary', 'lastIp', 'lastRegion',
+        'linksCount', 'basicUnlocked', 'advancedUnlocked', 'subscriptionStatus', 'planExpiresAt',
+        'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.uid)
+      && data.uid == userId
+      && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 180
+      && data.authProvider in ['google', 'email']
+      && data.role in ['user', 'admin']
+      && (!data.keys().hasAny(['accountStatus']) || data.accountStatus in ['active', 'pending_password'])
+      && data.captchaVerified is bool && data.captchaVerified == true
+      && data.termsAccepted is bool && data.termsAccepted == true
+      && data.termsAcceptedAt is string && data.termsAcceptedAt.size() >= 1 && data.termsAcceptedAt.size() <= 64
+      && data.deviceSummary is string && data.deviceSummary.size() >= 1 && data.deviceSummary.size() <= 200
+      && data.lastIp is string && data.lastIp.size() >= 1 && data.lastIp.size() <= 64
+      && data.lastRegion is string && data.lastRegion.size() >= 1 && data.lastRegion.size() <= 120
+      && (!data.keys().hasAny(['linksCount']) || (data.linksCount is int && data.linksCount >= 0))
+      && (!data.keys().hasAny(['basicUnlocked']) || data.basicUnlocked is bool)
+      && (!data.keys().hasAny(['advancedUnlocked']) || data.advancedUnlocked is bool)
+      && (!data.keys().hasAny(['subscriptionStatus']) || data.subscriptionStatus in ['free', 'pending_payment', 'active_basic', 'active_advanced', 'active_all'])
+      && (!data.keys().hasAny(['planExpiresAt']) || (data.planExpiresAt is string && data.planExpiresAt.size() <= 64))
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRole(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'grantedAt'])
+      && data.keys().hasOnly(['uid', 'email', 'grantedAt'])
+      && isValidId(data.uid)
+      && data.uid == userId
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 180
+      && data.grantedAt is timestamp;
+    }
+
+    function isValidConversation(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'model', 'createdAt', 'updatedAt'])
+      && data.keys().hasOnly(['ownerId', 'title', 'model', 'createdAt', 'updatedAt'])
+      && isValidId(data.ownerId)
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+      && data.model is string && data.model.size() >= 1 && data.model.size() <= 64
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data) {
+      return data.keys().hasAll(['ownerId', 'role', 'content', 'model', 'createdAt'])
+      && data.keys().hasOnly(['ownerId', 'role', 'content', 'model', 'createdAt'])
+      && isValidId(data.ownerId)
+      && data.role in ['user', 'assistant']
+      && data.content is string && data.content.size() >= 1 && data.content.size() <= 16000
+      && data.model is string && data.model.size() >= 1 && data.model.size() <= 64
+      && data.createdAt is timestamp;
+    }
+
+    function isValidDiagnosticLog(data) {
+      return data.keys().hasAll(['ownerId', 'category', 'queryLabel', 'summary', 'createdAt'])
+      && data.keys().hasOnly(['ownerId', 'category', 'queryLabel', 'summary', 'createdAt'])
+      && isValidId(data.ownerId)
+      && data.category is string && data.category.size() >= 1 && data.category.size() <= 64
+      && data.queryLabel is string && data.queryLabel.size() >= 1 && data.queryLabel.size() <= 200
+      && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 2000
+      && data.createdAt is timestamp;
+    }
+
+    function isValidGeneratedSite(data) {
+      return data.keys().hasAll(['ownerId', 'slug', 'title', 'subtitle', 'createdAt'])
+      && data.keys().hasOnly(['ownerId', 'slug', 'subdomain', 'templateType', 'title', 'subtitle', 'createdAt'])
+      && isValidId(data.ownerId)
+      && isValidId(data.slug) && data.slug.size() >= 3 && data.slug.size() <= 80
+      && (!data.keys().hasAny(['subdomain']) || (data.subdomain is string && data.subdomain.size() >= 2 && data.subdomain.size() <= 48 && data.subdomain.matches('^[a-z0-9\\-]+$')))
+      && (!data.keys().hasAny(['templateType']) || (data.templateType is string && data.templateType.size() >= 2 && data.templateType.size() <= 48))
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+      && data.subtitle is string && data.subtitle.size() >= 1 && data.subtitle.size() <= 500
+      && data.createdAt is timestamp;
+    }
+
+    function isValidClientApiToken(data, tokenId) {
+      return data.keys().hasAll(['ownerId', 'tokenId', 'clientName', 'siteSlug', 'apiPrefix', 'tokenPrefix', 'scopes', 'status', 'createdAt'])
+      && data.keys().hasOnly(['ownerId', 'tokenId', 'clientName', 'siteSlug', 'apiPrefix', 'tokenPrefix', 'scopes', 'status', 'createdAt'])
+      && isValidId(data.ownerId)
+      && isValidId(data.tokenId)
+      && data.tokenId == tokenId
+      && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120
+      && data.siteSlug is string && data.siteSlug.size() >= 1 && data.siteSlug.size() <= 120
+      && data.apiPrefix is string && data.apiPrefix.size() >= 1 && data.apiPrefix.size() <= 32
+      && data.tokenPrefix is string && data.tokenPrefix.size() >= 1 && data.tokenPrefix.size() <= 32
+      && data.scopes is string && data.scopes.size() >= 1 && data.scopes.size() <= 200
+      && data.status in ['active', 'revoked']
+      && data.createdAt is timestamp;
+    }
+
+    function isValidUserBackup(data) {
+      return data.keys().hasAll(['ownerId', 'label', 'sitesCount', 'tokensCount', 'leadsCount', 'ordersCount', 'siteSlugs', 'createdAt'])
+      && data.keys().hasOnly(['ownerId', 'label', 'sitesCount', 'tokensCount', 'leadsCount', 'ordersCount', 'siteSlugs', 'createdAt'])
+      && isValidId(data.ownerId)
+      && data.label is string && data.label.size() >= 1 && data.label.size() <= 160
+      && data.sitesCount is int && data.sitesCount >= 0
+      && data.tokensCount is int && data.tokensCount >= 0
+      && data.leadsCount is int && data.leadsCount >= 0
+      && data.ordersCount is int && data.ordersCount >= 0
+      && data.siteSlugs is list && data.siteSlugs.size() <= 50
+      && (data.siteSlugs.size() == 0 || (data.siteSlugs[0] is string && data.siteSlugs[0].size() <= 80))
+      && data.createdAt is timestamp;
+    }
+
+    function isValidPaymentRequest(data) {
+      return data.keys().hasAll(['ownerId', 'userEmail', 'userName', 'requestedTier', 'amountBrl', 'recipientCpf', 'paymentReference', 'status', 'createdAt', 'updatedAt'])
+      && data.keys().hasOnly(['ownerId', 'userEmail', 'userName', 'requestedTier', 'amountBrl', 'recipientCpf', 'paymentReference', 'status', 'reviewedBy', 'createdAt', 'updatedAt'])
+      && isValidId(data.ownerId)
+      && data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 180
+      && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100
+      && data.requestedTier in ['basic', 'advanced', 'both']
+      && data.amountBrl is int && data.amountBrl == 100
+      && data.recipientCpf is string && data.recipientCpf.size() >= 11 && data.recipientCpf.size() <= 32
+      && data.paymentReference is string && data.paymentReference.size() >= 1 && data.paymentReference.size() <= 200
+      && data.status in ['pending', 'approved', 'rejected']
+      && (!data.keys().hasAny(['reviewedBy']) || (data.reviewedBy is string && data.reviewedBy.size() <= 120))
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // Users collection (PII protected: only owner or admin; paid unlock flags strictly admin-only)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == request.auth.uid
+        && incoming().role == 'user'
+        && (!incoming().keys().hasAny(['basicUnlocked']) || incoming().basicUnlocked == false)
+        && (!incoming().keys().hasAny(['advancedUnlocked']) || incoming().advancedUnlocked == false)
+        && (!incoming().keys().hasAny(['subscriptionStatus']) || incoming().subscriptionStatus == 'free')
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'role', 'accountStatus', 'displayName', 'deviceSummary', 'lastIp', 'lastRegion',
+              'basicUnlocked', 'advancedUnlocked', 'subscriptionStatus', 'planExpiresAt', 'updatedAt'
+            ])
+          )
+          || (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'deviceSummary', 'lastIp', 'lastRegion', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Admins collection
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isAdmin()
+        && isValidAdminRole(incoming(), userId)
+        && incoming().grantedAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(userId) && isBootstrappedAdmin();
+    }
+
+    // Conversations collection
+    match /conversations/{conversationId} {
+      allow get: if isValidId(conversationId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(conversationId)
+        && isVerified()
+        && isValidConversation(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(conversationId)
+        && isVerified()
+        && isValidConversation(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'model', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(conversationId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+
+      // Messages subcollection (Master Gate checks parent conversation)
+      match /messages/{messageId} {
+        allow get: if isValidId(conversationId) && isValidId(messageId) && isVerified()
+          && exists(/databases/$(database)/documents/conversations/$(conversationId))
+          && get(/databases/$(database)/documents/conversations/$(conversationId)).data.ownerId == request.auth.uid;
+        allow list: if isValidId(conversationId) && isVerified() && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(conversationId) && isValidId(messageId)
+          && isVerified()
+          && isValidChatMessage(incoming())
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/conversations/$(conversationId))
+          && get(/databases/$(database)/documents/conversations/$(conversationId)).data.ownerId == request.auth.uid;
+        allow update: if false;
+        allow delete: if isValidId(conversationId) && isValidId(messageId) && isVerified()
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+
+    // Consented Diagnostic Logs
+    match /diagnosticLogs/{logId} {
+      allow get: if isValidId(logId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(logId)
+        && isVerified()
+        && isValidDiagnosticLog(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(logId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // Generated Sites metadata
+    match /generatedSites/{siteId} {
+      allow get: if isValidId(siteId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(siteId)
+        && isVerified()
+        && isValidGeneratedSite(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(siteId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // Client API Token metadata (never raw secrets)
+    match /clientApiTokens/{tokenId} {
+      allow get: if isValidId(tokenId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(tokenId)
+        && isVerified()
+        && isValidClientApiToken(incoming(), tokenId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(tokenId)
+        && isVerified()
+        && isValidClientApiToken(incoming(), tokenId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().tokenId == existing().tokenId
+        && incoming().createdAt == existing().createdAt
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if isValidId(tokenId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // Cloud Backups metadata
+    match /backups/{backupId} {
+      allow get: if isValidId(backupId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(backupId)
+        && isVerified()
+        && isValidUserBackup(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(backupId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // Payment Unlock Requests (Users submit pending requests; only Admin approves/rejects)
+    match /paymentRequests/{requestId} {
+      allow get: if isValidId(requestId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(requestId)
+        && isVerified()
+        && isValidPaymentRequest(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId)
+        && isAdmin()
+        && isValidPaymentRequest(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt']);
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+  }
+}

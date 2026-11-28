@@ -209,7 +209,7 @@ export const NeuralBrainCanvas: React.FC<NeuralBrainCanvasProps> = ({
         ctx.fillRect(0, 0, width, height);
       }
 
-      // Brain outer contour
+      // Anatomical 3D Brain Outer Contour + Luminous Rim
       ctx.save();
       ctx.beginPath();
       BRAIN_OUTLINE.forEach(([px, py], idx) => {
@@ -224,37 +224,107 @@ export const NeuralBrainCanvas: React.FC<NeuralBrainCanvasProps> = ({
         }
       });
       ctx.closePath();
-      ctx.fillStyle = isBoosted ? 'rgba(14, 26, 44, 0.78)' : 'rgba(14, 22, 36, 0.65)';
+
+      const cortexGrad = ctx.createRadialGradient(
+        cx - scale * 0.16,
+        cy - scale * 0.18,
+        scale * 0.08,
+        cx,
+        cy,
+        scale * 0.96
+      );
+      if (isBoosted) {
+        cortexGrad.addColorStop(0, 'rgba(56, 189, 248, 0.72)');
+        cortexGrad.addColorStop(0.5, 'rgba(14, 116, 144, 0.92)');
+        cortexGrad.addColorStop(1, 'rgba(8, 34, 62, 0.98)');
+      } else {
+        cortexGrad.addColorStop(0, 'rgba(34, 211, 238, 0.46)');
+        cortexGrad.addColorStop(0.55, 'rgba(12, 74, 110, 0.88)');
+        cortexGrad.addColorStop(1, 'rgba(7, 24, 46, 0.96)');
+      }
+      ctx.fillStyle = cortexGrad;
       ctx.fill();
-      ctx.lineWidth = isBoosted ? 2 : 1.5;
-      ctx.strokeStyle = isBoosted ? 'rgba(34, 211, 238, 0.72)' : 'rgba(34, 211, 238, 0.38)';
+
+      ctx.save();
+      ctx.shadowColor = isBoosted ? 'rgba(34, 211, 238, 0.95)' : 'rgba(56, 189, 248, 0.85)';
+      ctx.shadowBlur = compact ? 14 : 20;
+      ctx.lineWidth = isBoosted ? 2.8 : compact ? 2.4 : 2.2;
+      ctx.strokeStyle = isBoosted ? 'rgba(165, 243, 252, 0.98)' : 'rgba(103, 232, 249, 0.92)';
+      ctx.stroke();
+      ctx.restore();
+
+      // Realistic Cerebellum lobe + folia striations (lower right posterior)
+      ctx.save();
+      ctx.beginPath();
+      ctx.ellipse(
+        toScreenX(0.38),
+        toScreenY(0.51),
+        scale * 0.23,
+        scale * 0.16,
+        -0.18,
+        0,
+        Math.PI * 2
+      );
+      ctx.fillStyle = 'rgba(12, 74, 110, 0.9)';
+      ctx.fill();
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = 'rgba(103, 232, 249, 0.75)';
+      ctx.stroke();
+      for (let f = -2; f <= 2; f++) {
+        ctx.beginPath();
+        const fy = 0.51 + f * 0.045;
+        ctx.moveTo(toScreenX(0.19), toScreenY(fy + 0.02));
+        ctx.quadraticCurveTo(toScreenX(0.38), toScreenY(fy - 0.02), toScreenX(0.56), toScreenY(fy + 0.01));
+        ctx.strokeStyle = 'rgba(165, 243, 252, 0.48)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Brainstem contour (bottom center)
+      ctx.beginPath();
+      ctx.moveTo(toScreenX(-0.08), toScreenY(0.45));
+      ctx.quadraticCurveTo(toScreenX(-0.09), toScreenY(0.64), toScreenX(-0.05), toScreenY(0.79));
+      ctx.lineTo(toScreenX(0.08), toScreenY(0.77));
+      ctx.quadraticCurveTo(toScreenX(0.11), toScreenY(0.61), toScreenX(0.14), toScreenY(0.48));
+      ctx.strokeStyle = 'rgba(103, 232, 249, 0.8)';
+      ctx.lineWidth = 1.6;
       ctx.stroke();
 
-      // Internal cortical sulci
-      ctx.beginPath();
-      ctx.moveTo(toScreenX(-0.12), toScreenY(-0.68));
-      ctx.bezierCurveTo(
-        toScreenX(-0.08),
-        toScreenY(-0.2),
-        toScreenX(-0.28),
-        toScreenY(0.1),
-        toScreenX(-0.62),
-        toScreenY(0.12)
-      );
-      ctx.moveTo(toScreenX(0.12), toScreenY(-0.68));
-      ctx.bezierCurveTo(
-        toScreenX(0.18),
-        toScreenY(-0.25),
-        toScreenX(0.42),
-        toScreenY(0.05),
-        toScreenX(0.68),
-        toScreenY(0.18)
-      );
-      ctx.moveTo(toScreenX(0.16), toScreenY(0.46));
-      ctx.quadraticCurveTo(toScreenX(0.38), toScreenY(0.34), toScreenX(0.56), toScreenY(0.46));
-      ctx.strokeStyle = isBoosted ? 'rgba(56, 189, 248, 0.34)' : 'rgba(56, 189, 248, 0.16)';
-      ctx.lineWidth = isBoosted ? 1.3 : 1;
-      ctx.stroke();
+      // Realistic Cortical Gyri & Sulci Folds across frontal, parietal, temporal & occipital lobes
+      const gyriCurves: Array<[number, number, number, number, number, number]> = [
+        [-0.64, -0.22, -0.46, -0.34, -0.32, -0.18],
+        [-0.56, -0.44, -0.36, -0.56, -0.16, -0.44],
+        [-0.36, -0.62, -0.12, -0.68, 0.12, -0.58],
+        [-0.14, -0.46, 0.06, -0.54, 0.28, -0.42],
+        [0.14, -0.62, 0.38, -0.58, 0.58, -0.38],
+        [0.34, -0.44, 0.56, -0.34, 0.72, -0.14],
+        [-0.72, -0.02, -0.48, -0.08, -0.26, 0.06],
+        [-0.44, -0.22, -0.18, -0.16, 0.04, -0.28],
+        [-0.08, -0.32, 0.12, -0.14, 0.34, -0.22],
+        [0.24, -0.22, 0.48, -0.14, 0.68, 0.04],
+        [-0.62, 0.18, -0.36, 0.14, -0.14, 0.24],
+        [-0.22, 0.04, 0.02, 0.14, 0.26, 0.08],
+        [0.18, 0.14, 0.42, 0.18, 0.68, 0.22],
+        [-0.08, -0.71, -0.04, -0.32, -0.06, 0.08],
+      ];
+      gyriCurves.forEach(([x1, y1, cx1, cy1, x2, y2]) => {
+        // Dark sulcus groove shadow
+        ctx.beginPath();
+        ctx.moveTo(toScreenX(x1), toScreenY(y1 + 0.015));
+        ctx.quadraticCurveTo(toScreenX(cx1), toScreenY(cy1 + 0.015), toScreenX(x2), toScreenY(y2 + 0.015));
+        ctx.strokeStyle = 'rgba(2, 16, 32, 0.75)';
+        ctx.lineWidth = compact ? 2.4 : 3.2;
+        ctx.stroke();
+
+        // Luminous cortical ridge highlight
+        ctx.beginPath();
+        ctx.moveTo(toScreenX(x1), toScreenY(y1));
+        ctx.quadraticCurveTo(toScreenX(cx1), toScreenY(cy1), toScreenX(x2), toScreenY(y2));
+        ctx.strokeStyle = isBoosted ? 'rgba(186, 230, 253, 0.75)' : 'rgba(125, 211, 252, 0.56)';
+        ctx.lineWidth = compact ? 1.3 : 1.7;
+        ctx.stroke();
+      });
       ctx.restore();
 
       if (!prefersReduced) {
@@ -306,8 +376,8 @@ export const NeuralBrainCanvas: React.FC<NeuralBrainCanvasProps> = ({
         ctx.beginPath();
         ctx.moveTo(ax, ay);
         ctx.quadraticCurveTo(mx, my, bx, by);
-        ctx.strokeStyle = `rgba(56, 189, 248, ${(isBoosted ? 0.18 : 0.11) + activeEnergy * (isBoosted ? 0.45 : 0.34)})`;
-        ctx.lineWidth = (isBoosted ? 1.05 : 0.85) + activeEnergy * 0.95;
+        ctx.strokeStyle = `rgba(103, 232, 249, ${(isBoosted ? 0.28 : 0.2) + activeEnergy * (isBoosted ? 0.55 : 0.45)})`;
+        ctx.lineWidth = (isBoosted ? 1.2 : 1.0) + activeEnergy * 1.1;
         ctx.stroke();
       }
 
@@ -516,7 +586,7 @@ export const FloatingRoamingBrain: React.FC = () => {
     >
       <div
         ref={floaterRef}
-        className="w-36 h-36 sm:w-48 sm:h-48 opacity-60 drop-shadow-[0_0_24px_rgba(34,211,238,0.28)] will-change-transform"
+        className="w-44 h-44 sm:w-56 sm:h-56 opacity-95 drop-shadow-[0_0_28px_rgba(34,211,238,0.62)] will-change-transform"
       >
         <NeuralBrainCanvas compact transparentBg />
       </div>

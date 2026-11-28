@@ -998,9 +998,10 @@ Retorne também playbackRate (0.5 a 2.0), aspectRatio ("original" | "9:16" | "16
       ai,
       primaryModel: 'gemini-3.1-flash-lite',
       contents: `Atendendo ao pedido "${lastUserMsg}" (tipo: ${cfg.label}), gere em português brasileiro:
-1) Um texto explicativo completo para o chat;
+1) Um texto explicativo claro em português para o chat (sem blocos de código);
 2) A estrutura completa de uma página/app web com título, subtítulo, subdomínio curto (ex: gestao-blubeck), badge, cor hex, botão, 3 seções e rodapé;
-3) Se for loja, inclua 3 produtos realistas com preço em centavos; se for documento/recibo/receita, inclua dados do emitente e instruções.`,
+3) initialOperations: uma lista com 3 a 4 operações reais iniciais para aparecerem na tela principal do gerenciamento de acordo com o pedido do usuário (ex: eventos, pagamentos, estoque, cadastros, agendamentos), cada uma com category, title, reference, amount e status;
+4) Se for loja, inclua 3 produtos realistas com preço em centavos; se for documento/recibo/receita, inclua dados do emitente e instruções.`,
       config: {
         responseMimeType: 'application/json',
         responseSchema: {
@@ -1020,6 +1021,19 @@ Retorne também playbackRate (0.5 a 2.0), aspectRatio ("original" | "9:16" | "16
                 properties: {
                   heading: { type: Type.STRING },
                   body: { type: Type.STRING },
+                },
+              },
+            },
+            initialOperations: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  category: { type: Type.STRING },
+                  title: { type: Type.STRING },
+                  reference: { type: Type.STRING },
+                  amount: { type: Type.STRING },
+                  status: { type: Type.STRING },
                 },
               },
             },
@@ -1052,6 +1066,7 @@ Retorne também playbackRate (0.5 a 2.0), aspectRatio ("original" | "9:16" | "16
       accentColor?: string;
       heroCta?: string;
       sections?: Array<{ heading?: string; body?: string }>;
+      initialOperations?: Array<{ category?: string; title?: string; reference?: string; amount?: string; status?: string }>;
       products?: Array<{ name?: string; description?: string; priceCents?: number; category?: string }>;
       issuerName?: string;
       defaultInstructions?: string;
@@ -1080,6 +1095,9 @@ Retorne também playbackRate (0.5 a 2.0), aspectRatio ("original" | "9:16" | "16
         }))
       : [];
 
+    const defaultManagerEmail = `gestao@${subdomain}.blubeck.app`;
+    const generatedPasscode = crypto.randomBytes(4).toString('hex').toUpperCase();
+
     const site: StoredSite = {
       slug,
       subdomain,
@@ -1103,16 +1121,56 @@ Retorne também playbackRate (0.5 a 2.0), aspectRatio ("original" | "9:16" | "16
       },
       includeSignupForm: cfg.includeForm,
       footerText: (parsed.footerText || 'Gerado na plataforma Blubeck.').slice(0, 200),
+      defaultManagerEmail,
       createdAt: new Date().toISOString(),
     };
+
+    const rawInitialOps = Array.isArray(parsed.initialOperations) && parsed.initialOperations.length > 0
+      ? parsed.initialOperations.slice(0, 8)
+      : [
+          {
+            category: 'Cadastros & Clientes',
+            title: `Painel Principal: ${rawTitle.slice(0, 70)}`,
+            reference: `Subdomínio ${subdomain}.blubeck.app`,
+            amount: 'Ativo',
+            status: 'Ativo',
+          },
+          {
+            category: 'Pagamentos & Caixa',
+            title: 'Controle de Recebimentos e Operações',
+            reference: 'Pronto para lançamentos via formulário ou Robozinho',
+            amount: 'R$ 0,00',
+            status: 'Ativo',
+          },
+        ];
+
+    const initialMgmtRecords: ManagementRecord[] = rawInitialOps.map((op) => ({
+      id: `rec_${crypto.randomBytes(5).toString('hex')}`,
+      category: String(op.category || 'Geral').slice(0, 60),
+      title: String(op.title || rawTitle).slice(0, 160),
+      reference: String(op.reference || '').slice(0, 120),
+      amount: String(op.amount || '').slice(0, 60),
+      status: String(op.status || 'Ativo').slice(0, 40),
+      createdAt: new Date().toISOString(),
+    }));
+
+    const membersMap = new Map<string, SiteMemberRecord>();
+    membersMap.set(defaultManagerEmail, {
+      id: `mem_${crypto.randomBytes(5).toString('hex')}`,
+      name: 'Gerente Padrão',
+      email: defaultManagerEmail,
+      passwordHash: hashPassword(generatedPasscode),
+      createdAt: new Date().toISOString(),
+    });
 
     generatedSitesBySlug.set(slug, site);
     siteLeadsBySlug.set(slug, []);
     siteOrdersBySlug.set(slug, []);
-    siteManagementRecordsBySlug.set(slug, []);
+    siteManagementRecordsBySlug.set(slug, initialMgmtRecords);
+    siteMembersBySlug.set(slug, membersMap);
 
     return {
-      text: parsed.chatResponse || 'Texto e link em subdomínio criados! Clique em "Abrir em Nova Aba".',
+      text: parsed.chatResponse || 'Página e painel de gerenciamento criados com sucesso! Abra em nova aba para ver tudo na tela principal e usar o Robozinho.',
       model: usedModel,
       generatedLink: {
         slug,
@@ -1122,6 +1180,10 @@ Retorne também playbackRate (0.5 a 2.0), aspectRatio ("original" | "9:16" | "16
         title: site.title,
         kindLabel: cfg.label,
         urlPath: `/s/${subdomain}/${slug}`,
+        defaultManagerAccess: {
+          email: defaultManagerEmail,
+          passcode: generatedPasscode,
+        },
       },
     };
   }
@@ -1759,7 +1821,7 @@ Entrada: ${typeof commandInput === 'string' ? commandInput : 'N/A'}`,
       const { response } = await generateResilientContent({
         ai,
         primaryModel: 'gemini-3.1-flash-lite',
-        contents: `Crie a estrutura completa em português brasileiro para o seguinte projeto do tipo "${resolvedTemplate}":\n\n"${prompt.trim()}"\n\nSe for painel de gerenciamento (management_panel), inclua 3 módulos operacionais objetivos nas seções (ex: Cadastro e Login de Equipe/Clientes, Controle Diário/Estoque e Relatórios/Caixa). Se for loja (ecommerce_store), crie de 3 a 6 produtos realistas com preço em centavos (priceCents). Se for documento de receita (prescription_doc) ou recibo de compra e venda (sales_receipt), preencha issuerName e defaultInstructions detalhadas.`,
+        contents: `Crie a estrutura completa em português brasileiro para o seguinte projeto do tipo "${resolvedTemplate}":\n\n"${prompt.trim()}"\n\nInclua:\n- 3 módulos operacionais objetivos nas seções;\n- initialOperations: 3 a 4 operações reais iniciais já populadas para aparecerem na tela principal do painel de gerenciamento conforme o pedido do usuário (cada uma com category, title, reference, amount e status);\n- Se for loja (ecommerce_store), crie de 3 a 6 produtos realistas com preço em centavos (priceCents);\n- Se for documento de receita (prescription_doc) ou recibo de compra e venda (sales_receipt), preencha issuerName e defaultInstructions detalhadas.`,
         config: {
           responseMimeType: 'application/json',
           responseSchema: {
@@ -1778,6 +1840,19 @@ Entrada: ${typeof commandInput === 'string' ? commandInput : 'N/A'}`,
                   properties: {
                     heading: { type: Type.STRING },
                     body: { type: Type.STRING },
+                  },
+                },
+              },
+              initialOperations: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    category: { type: Type.STRING },
+                    title: { type: Type.STRING },
+                    reference: { type: Type.STRING },
+                    amount: { type: Type.STRING },
+                    status: { type: Type.STRING },
                   },
                 },
               },
@@ -1810,6 +1885,7 @@ Entrada: ${typeof commandInput === 'string' ? commandInput : 'N/A'}`,
         accentColor?: string;
         heroCta?: string;
         sections?: Array<{ heading?: string; body?: string }>;
+        initialOperations?: Array<{ category?: string; title?: string; reference?: string; amount?: string; status?: string }>;
         products?: Array<{ name?: string; description?: string; priceCents?: number; category?: string }>;
         issuerName?: string;
         issuerDocument?: string;
@@ -1842,6 +1918,9 @@ Entrada: ${typeof commandInput === 'string' ? commandInput : 'N/A'}`,
           }))
         : [];
 
+      const defaultManagerEmail = `gestao@${subdomain}.blubeck.app`;
+      const generatedPasscode = crypto.randomBytes(4).toString('hex').toUpperCase();
+
       const site: StoredSite = {
         slug,
         subdomain,
@@ -1870,19 +1949,68 @@ Entrada: ${typeof commandInput === 'string' ? commandInput : 'N/A'}`,
             ? Boolean(includeSignupForm === true)
             : includeSignupForm !== false,
         footerText: (parsed.footerText || 'Desenvolvido na plataforma Blubeck.').slice(0, 200),
+        defaultManagerEmail,
         createdAt: new Date().toISOString(),
       };
+
+      const rawInitialOps = Array.isArray(parsed.initialOperations) && parsed.initialOperations.length > 0
+        ? parsed.initialOperations.slice(0, 8)
+        : [
+            {
+              category: 'Cadastros & Clientes',
+              title: `Operação Inicial: ${rawTitle.slice(0, 70)}`,
+              reference: `Subdomínio ${subdomain}.blubeck.app`,
+              amount: 'Ativo',
+              status: 'Ativo',
+            },
+            {
+              category: 'Pagamentos & Caixa',
+              title: 'Controle Financeiro e Recebimentos',
+              reference: 'Pronto para lançamentos',
+              amount: 'R$ 0,00',
+              status: 'Ativo',
+            },
+          ];
+
+      const initialMgmtRecords: ManagementRecord[] = rawInitialOps.map((op) => ({
+        id: `rec_${crypto.randomBytes(5).toString('hex')}`,
+        category: String(op.category || 'Geral').slice(0, 60),
+        title: String(op.title || rawTitle).slice(0, 160),
+        reference: String(op.reference || '').slice(0, 120),
+        amount: String(op.amount || '').slice(0, 60),
+        status: String(op.status || 'Ativo').slice(0, 40),
+        createdAt: new Date().toISOString(),
+      }));
+
+      const membersMap = new Map<string, SiteMemberRecord>();
+      membersMap.set(defaultManagerEmail, {
+        id: `mem_${crypto.randomBytes(5).toString('hex')}`,
+        name: 'Gerente Padrão',
+        email: defaultManagerEmail,
+        passwordHash: hashPassword(generatedPasscode),
+        createdAt: new Date().toISOString(),
+      });
 
       generatedSitesBySlug.set(slug, site);
       siteLeadsBySlug.set(slug, []);
       siteOrdersBySlug.set(slug, []);
-      siteManagementRecordsBySlug.set(slug, []);
+      siteManagementRecordsBySlug.set(slug, initialMgmtRecords);
+      siteMembersBySlug.set(slug, membersMap);
 
       quota.billing.linksUsed += 1;
       quota.billing.updatedAt = new Date().toISOString();
 
       res.status(201).json({
-        site,
+        site: {
+          ...site,
+          recordsCount: initialMgmtRecords.length,
+          leadsCount: 0,
+          ordersCount: 0,
+          defaultManagerAccess: {
+            email: defaultManagerEmail,
+            passcode: generatedPasscode,
+          },
+        },
         billing: buildBillingPayload(req, req.authUser!, quota.billing),
       });
     } catch (err) {
@@ -1899,6 +2027,7 @@ Entrada: ${typeof commandInput === 'string' ? commandInput : 'N/A'}`,
         ...s,
         leadsCount: (siteLeadsBySlug.get(s.slug) || []).length,
         ordersCount: (siteOrdersBySlug.get(s.slug) || []).length,
+        recordsCount: (siteManagementRecordsBySlug.get(s.slug) || []).length,
       }))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     res.json({ sites: list });
@@ -1918,6 +2047,8 @@ Entrada: ${typeof commandInput === 'string' ? commandInput : 'N/A'}`,
     res.json({
       leads: siteLeadsBySlug.get(slug) || [],
       orders: siteOrdersBySlug.get(slug) || [],
+      records: siteManagementRecordsBySlug.get(slug) || [],
+      defaultManagerEmail: site.defaultManagerEmail || `gestao@${site.subdomain || 'app'}.blubeck.app`,
     });
   });
 
@@ -2068,7 +2199,124 @@ Entrada: ${typeof commandInput === 'string' ? commandInput : 'N/A'}`,
     res.status(201).json({ ok: true, member: { id: member.id, name: member.name, email: member.email } });
   });
 
+  function maskEmailShort(email: string): string {
+    const parts = email.split('@');
+    if (parts.length !== 2) return '***';
+    const local = parts[0];
+    const shown = local.slice(0, Math.min(2, local.length));
+    return `${shown}***@${parts[1]}`;
+  }
+
+  async function isCallerSiteManager(req: Request, site: StoredSite): Promise<boolean> {
+    const siteToken = req.headers['x-blubeck-site-token'];
+    if (typeof siteToken === 'string' && siteToken.trim()) {
+      const parsed = verifySessionToken(siteToken.trim());
+      if (parsed && parsed.type === 'site_manager' && parsed.slug === site.slug) {
+        return true;
+      }
+    }
+    const authHeader = req.headers.authorization;
+    if (authHeader?.startsWith('Bearer ')) {
+      const bearer = authHeader.slice(7).trim();
+      const parsed = verifySessionToken(bearer);
+      if (parsed) {
+        if (parsed.type === 'site_manager' && parsed.slug === site.slug) return true;
+        if (parsed.role === 'admin' || parsed.uid === site.ownerId) return true;
+      }
+      const fb = await verifyFirebaseIdToken(bearer);
+      if (fb && (fb.role === 'admin' || fb.uid === site.ownerId)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function buildSiteOverviewPayload(site: StoredSite, isManager: boolean) {
+    const rawLeads = siteLeadsBySlug.get(site.slug) || [];
+    const rawOrders = siteOrdersBySlug.get(site.slug) || [];
+    const records = siteManagementRecordsBySlug.get(site.slug) || [];
+
+    const leads = rawLeads.map((l) => ({
+      id: l.id,
+      name: l.name,
+      email: isManager ? l.email : maskEmailShort(l.email),
+      phone: isManager ? l.phone : l.phone ? '••••-' + l.phone.slice(-4) : '',
+      extraField: l.extraField || '',
+      notes: l.notes || '',
+      createdAt: l.createdAt,
+    }));
+
+    const orders = rawOrders.map((o) => ({
+      id: o.id,
+      buyerName: o.buyerName,
+      buyerEmail: isManager ? o.buyerEmail : maskEmailShort(o.buyerEmail),
+      buyerPhone: isManager ? o.buyerPhone : '',
+      deliveryNotes: isManager ? o.deliveryNotes : '',
+      items: o.items,
+      totalCents: o.totalCents,
+      receiptCode: o.receiptCode,
+      createdAt: o.createdAt,
+    }));
+
+    return {
+      isManager,
+      site: {
+        slug: site.slug,
+        subdomain: site.subdomain,
+        templateType: site.templateType,
+        title: site.title,
+        subtitle: site.subtitle,
+        sections: site.sections,
+        defaultManagerEmail: site.defaultManagerEmail || `gestao@${site.subdomain || 'app'}.blubeck.app`,
+      },
+      records,
+      leads,
+      orders,
+    };
+  }
+
+  app.get('/api/sites/:slug/overview', async (req, res) => {
+    const slug = String(req.params.slug || '');
+    const site = generatedSitesBySlug.get(slug);
+    if (!site) {
+      res.status(404).json({ error: 'Página não encontrada.' });
+      return;
+    }
+    const isManager = await isCallerSiteManager(req, site);
+    res.json(buildSiteOverviewPayload(site, isManager));
+  });
+
+  app.post('/api/sites/:slug/reset-manager', requireAuth, (req: AuthedRequest, res) => {
+    const slug = String(req.params.slug || '');
+    const site = generatedSitesBySlug.get(slug);
+    if (!site) {
+      res.status(404).json({ error: 'Página não encontrada.' });
+      return;
+    }
+    if (site.ownerId !== req.authUser!.uid && req.authUser!.role !== 'admin') {
+      res.status(403).json({ error: 'Acesso negado para gerenciar credenciais deste link.' });
+      return;
+    }
+    const managerEmail = site.defaultManagerEmail || `gestao@${site.subdomain || 'app'}.blubeck.app`;
+    site.defaultManagerEmail = managerEmail;
+    const newPasscode = crypto.randomBytes(4).toString('hex').toUpperCase();
+    const members = siteMembersBySlug.get(slug) || new Map<string, SiteMemberRecord>();
+    members.set(managerEmail, {
+      id: `mem_${crypto.randomBytes(5).toString('hex')}`,
+      name: 'Gerente Padrão',
+      email: managerEmail,
+      passwordHash: hashPassword(newPasscode),
+      createdAt: new Date().toISOString(),
+    });
+    siteMembersBySlug.set(slug, members);
+    res.json({ ok: true, email: managerEmail, passcode: newPasscode });
+  });
+
   app.post('/api/sites/:slug/member-login', (req, res) => {
+    if (!checkAdminAuthRateLimit(req)) {
+      res.status(429).json({ error: 'Muitas tentativas. Aguarde alguns instantes.' });
+      return;
+    }
     const slug = String(req.params.slug || '');
     const site = generatedSitesBySlug.get(slug);
     if (!site) {
@@ -2076,17 +2324,65 @@ Entrada: ${typeof commandInput === 'string' ? commandInput : 'N/A'}`,
       return;
     }
     const { email, password } = req.body ?? {};
-    if (typeof email !== 'string' || typeof password !== 'string') {
-      res.status(400).json({ error: 'Informe e-mail e senha.' });
+    if (typeof email !== 'string' || typeof password !== 'string' || !password.trim()) {
+      res.status(400).json({ error: 'Informe login/e-mail e senha.' });
       return;
     }
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanPass = password.trim();
+
+    let authedMember: { id: string; name: string; email: string } | null = null;
     const members = siteMembersBySlug.get(slug);
-    const member = members?.get(email.trim().toLowerCase());
-    if (!member || !verifyPassword(password, member.passwordHash)) {
-      res.status(401).json({ error: 'E-mail ou senha inválidos.' });
+    const member = members?.get(cleanEmail);
+    if (member && verifyPassword(cleanPass, member.passwordHash)) {
+      authedMember = { id: member.id, name: member.name, email: member.email };
+    }
+
+    // Also allow server Master/Admin passcode to manage any generated site
+    if (!authedMember) {
+      const envMaster = process.env.ADMIN_MASTER_PASSCODE?.trim();
+      const envAdmin = process.env.ADMIN_PASSCODE?.trim();
+      let masterOk = false;
+      if (envMaster) {
+        const a = Buffer.from(cleanPass, 'utf8');
+        const b = Buffer.from(envMaster, 'utf8');
+        masterOk = a.length === b.length && crypto.timingSafeEqual(a, b);
+      } else if (claimedMasterPasscodeHash) {
+        masterOk = verifyPassword(cleanPass, claimedMasterPasscodeHash);
+      }
+      if (!masterOk) {
+        if (envAdmin) {
+          const a = Buffer.from(cleanPass, 'utf8');
+          const b = Buffer.from(envAdmin, 'utf8');
+          masterOk = a.length === b.length && crypto.timingSafeEqual(a, b);
+        } else if (claimedAdminPasscodeHash) {
+          masterOk = verifyPassword(cleanPass, claimedAdminPasscodeHash);
+        }
+      }
+      if (masterOk) {
+        authedMember = {
+          id: 'master_admin',
+          name: 'Administrador Master',
+          email: cleanEmail === 'master' ? ADMIN_BOOTSTRAP_EMAIL : cleanEmail,
+        };
+      }
+    }
+
+    if (!authedMember) {
+      res.status(401).json({ error: 'Login ou senha inválidos para este painel.' });
       return;
     }
-    res.json({ ok: true, member: { id: member.id, name: member.name, email: member.email } });
+
+    const token = createSessionToken({
+      type: 'site_manager',
+      slug,
+      uid: authedMember.id,
+      name: authedMember.name,
+      email: authedMember.email,
+      exp: Date.now() + 12 * 60 * 60 * 1000,
+    });
+
+    res.json({ ok: true, token, member: authedMember });
   });
 
   app.get('/api/sites/:slug/management-records', (req, res) => {
@@ -2106,24 +2402,333 @@ Entrada: ${typeof commandInput === 'string' ? commandInput : 'N/A'}`,
       res.status(404).json({ error: 'Painel não encontrado.' });
       return;
     }
-    const { category, title, reference, amount } = req.body ?? {};
+    const { category, title, reference, amount, status } = req.body ?? {};
     if (typeof title !== 'string' || title.trim().length < 2 || title.length > 160) {
       res.status(400).json({ error: 'Informe a descrição do lançamento (mín. 2 caracteres).' });
       return;
     }
+    const allowedStatuses = new Set(['Ativo', 'Pago', 'Pendente', 'Concluído', 'Solicitado']);
+    const cleanStatus =
+      typeof status === 'string' && allowedStatuses.has(status.trim()) ? status.trim() : 'Ativo';
     const rec: ManagementRecord = {
       id: `rec_${crypto.randomBytes(5).toString('hex')}`,
       category: typeof category === 'string' && category.trim() ? category.trim().slice(0, 60) : 'Geral',
       title: title.trim(),
       reference: typeof reference === 'string' ? reference.trim().slice(0, 120) : '',
       amount: typeof amount === 'string' ? amount.trim().slice(0, 60) : '',
-      status: 'Ativo',
+      status: cleanStatus,
       createdAt: new Date().toISOString(),
     };
     const list = siteManagementRecordsBySlug.get(slug) || [];
     list.unshift(rec);
     siteManagementRecordsBySlug.set(slug, list.slice(0, 500));
     res.status(201).json({ ok: true, record: rec });
+  });
+
+  app.patch('/api/sites/:slug/management-records/:id', async (req, res) => {
+    const slug = String(req.params.slug || '');
+    const id = String(req.params.id || '');
+    const site = generatedSitesBySlug.get(slug);
+    if (!site) {
+      res.status(404).json({ error: 'Painel não encontrado.' });
+      return;
+    }
+    if (!(await isCallerSiteManager(req, site))) {
+      res.status(403).json({ error: 'Faça login no Gerenciamento ou Master para editar lançamentos.' });
+      return;
+    }
+    const list = siteManagementRecordsBySlug.get(slug) || [];
+    const target = list.find((r) => r.id === id);
+    if (!target) {
+      res.status(404).json({ error: 'Registro não encontrado.' });
+      return;
+    }
+    const { status, title, reference, amount } = req.body ?? {};
+    if (typeof status === 'string' && status.trim()) target.status = status.trim().slice(0, 40);
+    if (typeof title === 'string' && title.trim().length >= 2) target.title = title.trim().slice(0, 160);
+    if (typeof reference === 'string') target.reference = reference.trim().slice(0, 120);
+    if (typeof amount === 'string') target.amount = amount.trim().slice(0, 60);
+    res.json({ ok: true, record: target });
+  });
+
+  app.delete('/api/sites/:slug/management-records/:id', async (req, res) => {
+    const slug = String(req.params.slug || '');
+    const id = String(req.params.id || '');
+    const site = generatedSitesBySlug.get(slug);
+    if (!site) {
+      res.status(404).json({ error: 'Painel não encontrado.' });
+      return;
+    }
+    if (!(await isCallerSiteManager(req, site))) {
+      res.status(403).json({ error: 'Faça login no Gerenciamento ou Master para remover lançamentos.' });
+      return;
+    }
+    const list = siteManagementRecordsBySlug.get(slug) || [];
+    siteManagementRecordsBySlug.set(
+      slug,
+      list.filter((r) => r.id !== id)
+    );
+    res.json({ ok: true });
+  });
+
+  app.patch('/api/sites/:slug/site-meta', async (req, res) => {
+    const slug = String(req.params.slug || '');
+    const site = generatedSitesBySlug.get(slug);
+    if (!site) {
+      res.status(404).json({ error: 'Página não encontrada.' });
+      return;
+    }
+    if (!(await isCallerSiteManager(req, site))) {
+      res.status(403).json({ error: 'Faça login no Gerenciamento ou Master para editar o cabeçalho.' });
+      return;
+    }
+    const { title, subtitle } = req.body ?? {};
+    if (typeof title === 'string' && title.trim().length >= 2) {
+      site.title = title.trim().slice(0, 120);
+    }
+    if (typeof subtitle === 'string' && subtitle.trim().length >= 2) {
+      site.subtitle = subtitle.trim().slice(0, 360);
+    }
+    res.json({ ok: true, overview: buildSiteOverviewPayload(site, true) });
+  });
+
+  app.delete('/api/sites/:slug/leads/:id', async (req, res) => {
+    const slug = String(req.params.slug || '');
+    const id = String(req.params.id || '');
+    const site = generatedSitesBySlug.get(slug);
+    if (!site) {
+      res.status(404).json({ error: 'Página não encontrada.' });
+      return;
+    }
+    if (!(await isCallerSiteManager(req, site))) {
+      res.status(403).json({ error: 'Faça login no Gerenciamento ou Master para remover cadastros.' });
+      return;
+    }
+    const leads = siteLeadsBySlug.get(slug) || [];
+    siteLeadsBySlug.set(
+      slug,
+      leads.filter((l) => l.id !== id)
+    );
+    res.json({ ok: true });
+  });
+
+  // Embedded Robozinho AI Assistant inside every generated link
+  app.post('/api/sites/:slug/ai-assist', async (req, res) => {
+    try {
+      const ip = getClientIp(req);
+      const now = Date.now();
+      const rl = publicRateLimit.get(`robo:${ip}`);
+      if (!rl || now > rl.resetAt) {
+        publicRateLimit.set(`robo:${ip}`, { count: 1, resetAt: now + 5 * 60 * 1000 });
+      } else if (rl.count >= 25) {
+        res.status(429).json({ error: 'Muitos pedidos seguidos ao Robozinho. Aguarde alguns minutos.' });
+        return;
+      } else {
+        rl.count += 1;
+      }
+
+      const slug = String(req.params.slug || '');
+      const site = generatedSitesBySlug.get(slug);
+      if (!site) {
+        res.status(404).json({ error: 'Link não encontrado.' });
+        return;
+      }
+
+      const { message } = req.body ?? {};
+      if (typeof message !== 'string' || message.trim().length < 2 || message.length > 1500) {
+        res.status(400).json({ error: 'Descreva o que deseja que o Robozinho execute ou responda.' });
+        return;
+      }
+
+      const isManager = await isCallerSiteManager(req, site);
+      const currentRecords = siteManagementRecordsBySlug.get(slug) || [];
+      const currentLeads = siteLeadsBySlug.get(slug) || [];
+
+      const contextSnapshot = {
+        title: site.title,
+        templateType: site.templateType,
+        isManager,
+        recordsCount: currentRecords.length,
+        recentRecords: currentRecords.slice(0, 12).map((r) => ({
+          id: r.id,
+          category: r.category,
+          title: r.title,
+          amount: r.amount,
+          status: r.status,
+        })),
+        leadsCount: currentLeads.length,
+        recentLeadNames: currentLeads.slice(0, 12).map((l) => l.name),
+      };
+
+      const ai = getGeminiClient();
+      const { response } = await generateResilientContent({
+        ai,
+        primaryModel: 'gemini-3.1-flash-lite',
+        contents: `Você é o Robozinho Inteligente Blubeck dentro do sistema "${site.title}" (${site.templateType}).
+O usuário descreveu o seguinte pedido em linguagem natural (NUNCA responda com código de programação!):
+"${message.trim()}"
+
+Contexto atual do painel:
+${JSON.stringify(contextSnapshot)}
+
+Interprete o pedido e devolva JSON com:
+- reply: explicação clara e simpática em português brasileiro do que foi feito ou orientação útil;
+- actions: lista de ações concretas para executar no painel agora (use "add_lead" para cadastrar pessoas/participantes/clientes; use "add_management" para lançar pagamentos, ingressos, estoque, agenda, eventos, tarefas ou registros; use "update_management" para atualizar status/valor de item existente; use "delete_management" para excluir um item existente; use "add_section" para adicionar um novo módulo/bloco informativo na página; use "update_header" para atualizar título/subtítulo; use "info_only" se for apenas pergunta ou resumo).`,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              reply: { type: Type.STRING },
+              actions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    type: { type: Type.STRING },
+                    category: { type: Type.STRING },
+                    title: { type: Type.STRING },
+                    reference: { type: Type.STRING },
+                    amount: { type: Type.STRING },
+                    status: { type: Type.STRING },
+                    name: { type: Type.STRING },
+                    email: { type: Type.STRING },
+                    phone: { type: Type.STRING },
+                    extraField: { type: Type.STRING },
+                    notes: { type: Type.STRING },
+                    targetTitle: { type: Type.STRING },
+                    heading: { type: Type.STRING },
+                    body: { type: Type.STRING },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+        reply?: string;
+        actions?: Array<{
+          type?: string;
+          category?: string;
+          title?: string;
+          reference?: string;
+          amount?: string;
+          status?: string;
+          name?: string;
+          email?: string;
+          phone?: string;
+          extraField?: string;
+          notes?: string;
+          targetTitle?: string;
+          heading?: string;
+          body?: string;
+        }>;
+      };
+
+      const executedActions: string[] = [];
+      let managerRequiredNotice = false;
+      const actions = Array.isArray(parsed.actions) ? parsed.actions.slice(0, 6) : [];
+
+      for (const act of actions) {
+        const kind = String(act.type || 'info_only').trim();
+        if (kind === 'add_lead' && typeof act.name === 'string' && act.name.trim().length >= 2) {
+          const cleanName = act.name.trim().slice(0, 100);
+          const cleanEmail =
+            typeof act.email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(act.email.trim())
+              ? act.email.trim().toLowerCase()
+              : `${sanitizeSubdomain(cleanName, 'cadastro')}@registro.local`;
+          const lead: StoredLead = {
+            id: `lead_${crypto.randomBytes(6).toString('hex')}`,
+            name: cleanName,
+            email: cleanEmail,
+            phone: typeof act.phone === 'string' ? act.phone.trim().slice(0, 40) : '',
+            extraField: typeof act.extraField === 'string' ? act.extraField.trim().slice(0, 120) : 'Via Robozinho IA',
+            notes: typeof act.notes === 'string' ? act.notes.trim().slice(0, 600) : '',
+            createdAt: new Date().toISOString(),
+          };
+          const leadsList = siteLeadsBySlug.get(slug) || [];
+          leadsList.unshift(lead);
+          siteLeadsBySlug.set(slug, leadsList.slice(0, 500));
+          executedActions.push(`+ Pessoa cadastrada: ${cleanName}`);
+        } else if (kind === 'add_management' && typeof act.title === 'string' && act.title.trim().length >= 2) {
+          const rec: ManagementRecord = {
+            id: `rec_${crypto.randomBytes(5).toString('hex')}`,
+            category: typeof act.category === 'string' && act.category.trim() ? act.category.trim().slice(0, 60) : 'Gerenciamento IA',
+            title: act.title.trim().slice(0, 160),
+            reference: typeof act.reference === 'string' ? act.reference.trim().slice(0, 120) : 'Inserido pelo Robozinho IA',
+            amount: typeof act.amount === 'string' ? act.amount.trim().slice(0, 60) : '',
+            status: typeof act.status === 'string' && act.status.trim() ? act.status.trim().slice(0, 40) : isManager ? 'Ativo' : 'Solicitado',
+            createdAt: new Date().toISOString(),
+          };
+          const list = siteManagementRecordsBySlug.get(slug) || [];
+          list.unshift(rec);
+          siteManagementRecordsBySlug.set(slug, list.slice(0, 500));
+          executedActions.push(`+ Operação registrada: ${rec.title}`);
+        } else if (kind === 'update_management') {
+          if (!isManager) {
+            managerRequiredNotice = true;
+            continue;
+          }
+          const needle = String(act.targetTitle || act.title || '').trim().toLowerCase();
+          const list = siteManagementRecordsBySlug.get(slug) || [];
+          const found = list.find((r) => r.title.toLowerCase().includes(needle) || r.id === needle);
+          if (found) {
+            if (typeof act.status === 'string' && act.status.trim()) found.status = act.status.trim().slice(0, 40);
+            if (typeof act.amount === 'string' && act.amount.trim()) found.amount = act.amount.trim().slice(0, 60);
+            if (typeof act.reference === 'string' && act.reference.trim()) found.reference = act.reference.trim().slice(0, 120);
+            executedActions.push(`✓ Atualizado: ${found.title} (${found.status})`);
+          }
+        } else if (kind === 'delete_management') {
+          if (!isManager) {
+            managerRequiredNotice = true;
+            continue;
+          }
+          const needle = String(act.targetTitle || act.title || '').trim().toLowerCase();
+          const list = siteManagementRecordsBySlug.get(slug) || [];
+          const filtered = list.filter((r) => !r.title.toLowerCase().includes(needle) && r.id !== needle);
+          if (filtered.length !== list.length) {
+            siteManagementRecordsBySlug.set(slug, filtered);
+            executedActions.push(`✓ Removido item correspondente a "${act.targetTitle || act.title}"`);
+          }
+        } else if (kind === 'add_section' && typeof act.heading === 'string' && act.heading.trim()) {
+          if (!isManager) {
+            managerRequiredNotice = true;
+            continue;
+          }
+          site.sections.push({
+            heading: act.heading.trim().slice(0, 140),
+            body: String(act.body || '').trim().slice(0, 1200),
+          });
+          if (site.sections.length > 10) site.sections = site.sections.slice(-10);
+          executedActions.push(`+ Seção adicionada: ${act.heading.trim().slice(0, 40)}`);
+        } else if (kind === 'update_header') {
+          if (!isManager) {
+            managerRequiredNotice = true;
+            continue;
+          }
+          if (typeof act.title === 'string' && act.title.trim()) site.title = act.title.trim().slice(0, 160);
+          if (typeof act.body === 'string' && act.body.trim()) site.subtitle = act.body.trim().slice(0, 500);
+          executedActions.push('✓ Cabeçalho atualizado');
+        }
+      }
+
+      let finalReply = (parsed.reply || 'Pronto! Operação processada e atualizada na tela principal.').trim();
+      if (managerRequiredNotice) {
+        finalReply += ' (Obs.: Para alterar ou excluir itens já existentes ou editar seções, entre primeiro no Login Padrão de Gerenciamento logo abaixo.)';
+      }
+
+      res.json({
+        reply: finalReply,
+        executedActions,
+        isManager,
+        overview: buildSiteOverviewPayload(site, isManager),
+      });
+    } catch (err) {
+      const mapped = mapGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
   });
 
   // Billing, 3-Link Quota & R$100/mo PIX Payment Unlock Requests

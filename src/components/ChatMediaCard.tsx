@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bot,
   Check,
   Copy,
   Download,
   ExternalLink,
   Film,
   Globe,
+  KeyRound,
   Pause,
   Play,
   SlidersHorizontal,
@@ -1614,14 +1616,14 @@ export const VideoEditCard: React.FC<{ sourceDataUrl: string; spec: VideoEditSpe
 };
 
 export const GeneratedLinkCard: React.FC<{ link: GeneratedLinkInfo }> = ({ link }) => {
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'url' | 'email' | 'pass' | null>(null);
   const fullUrl =
     typeof window !== 'undefined' ? `${window.location.origin}${link.urlPath}` : link.urlPath;
 
-  const copyUrl = () => {
-    void navigator.clipboard.writeText(fullUrl);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1600);
+  const copyValue = (kind: 'url' | 'email' | 'pass', value: string) => {
+    void navigator.clipboard.writeText(value);
+    setCopied(kind);
+    setTimeout(() => setCopied(null), 1600);
   };
 
   return (
@@ -1639,6 +1641,55 @@ export const GeneratedLinkCard: React.FC<{ link: GeneratedLinkInfo }> = ({ link 
       <div className="text-xs font-mono text-slate-300 truncate bg-[#07090E] px-2.5 py-1.5 rounded border border-slate-800">
         {fullUrl}
       </div>
+
+      {link.defaultManagerAccess && (
+        <div className="p-2.5 rounded-lg bg-emerald-950/25 border border-emerald-500/35 space-y-1.5 text-xs">
+          <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
+            <KeyRound className="w-3.5 h-3.5" />
+            <span>Login Padrão de Gerenciamento (dentro do link)</span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] font-mono">
+            <div className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-[#07090E] border border-slate-800">
+              <span className="truncate text-cyan-300">{link.defaultManagerAccess.email}</span>
+              <button
+                type="button"
+                onClick={() => copyValue('email', link.defaultManagerAccess!.email)}
+                className="text-slate-400 hover:text-white shrink-0"
+              >
+                {copied === 'email' ? (
+                  <Check className="w-3 h-3 text-emerald-400" />
+                ) : (
+                  <Copy className="w-3 h-3" />
+                )}
+              </button>
+            </div>
+            <div className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-[#07090E] border border-slate-800">
+              <span className="truncate text-emerald-300">
+                Senha: {link.defaultManagerAccess.passcode}
+              </span>
+              <button
+                type="button"
+                onClick={() => copyValue('pass', link.defaultManagerAccess!.passcode)}
+                className="text-slate-400 hover:text-white shrink-0"
+              >
+                {copied === 'pass' ? (
+                  <Check className="w-3 h-3 text-emerald-400" />
+                ) : (
+                  <Copy className="w-3 h-3" />
+                )}
+              </button>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 text-[11px] text-slate-300">
+            <Bot className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <span>
+              Robozinho IA e painel de operações já ativos na tela principal. Também aceita usuário{' '}
+              <span className="font-mono text-amber-300">master</span> com sua Senha Master.
+            </span>
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center gap-2">
         <a
           href={link.urlPath}
@@ -1646,16 +1697,29 @@ export const GeneratedLinkCard: React.FC<{ link: GeneratedLinkInfo }> = ({ link 
           rel="noopener noreferrer"
           className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-cyan-500 text-slate-950 hover:bg-cyan-400"
         >
-          <span>Abrir em Nova Aba</span>
+          <span>Abrir Link Principal</span>
+          <ExternalLink className="w-3.5 h-3.5" />
+        </a>
+        <a
+          href={`${link.urlPath}?painel=1`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-500 text-slate-950 hover:bg-emerald-400"
+        >
+          <span>Dashboard de Controle</span>
           <ExternalLink className="w-3.5 h-3.5" />
         </a>
         <button
           type="button"
-          onClick={copyUrl}
+          onClick={() => copyValue('url', fullUrl)}
           className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-800 text-slate-100 hover:bg-slate-700"
         >
-          {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-          <span>{copied ? 'Link Copiado' : 'Copiar Link'}</span>
+          {copied === 'url' ? (
+            <Check className="w-3.5 h-3.5 text-emerald-400" />
+          ) : (
+            <Copy className="w-3.5 h-3.5" />
+          )}
+          <span>{copied === 'url' ? 'Link Copiado' : 'Copiar Link'}</span>
         </button>
       </div>
     </div>

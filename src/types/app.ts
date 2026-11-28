@@ -110,6 +110,21 @@ export type SiteTemplateType =
   | 'ecommerce_store'
   | 'web_app';
 
+export interface ManagerAccessCredential {
+  email: string;
+  passcode: string;
+}
+
+export interface SiteManagementRecord {
+  id: string;
+  category: string;
+  title: string;
+  reference: string;
+  amount: string;
+  status: string;
+  createdAt: string;
+}
+
 export interface GeneratedLinkInfo {
   slug: string;
   subdomain?: string;
@@ -118,6 +133,7 @@ export interface GeneratedLinkInfo {
   title: string;
   kindLabel: string;
   urlPath: string;
+  defaultManagerAccess?: ManagerAccessCredential;
 }
 
 export interface ChatMessageItem {
@@ -226,6 +242,9 @@ export interface GeneratedSiteRecord {
   createdAt: string;
   leadsCount?: number;
   ordersCount?: number;
+  recordsCount?: number;
+  defaultManagerEmail?: string;
+  defaultManagerAccess?: ManagerAccessCredential;
 }
 
 export interface ClientApiRecord {

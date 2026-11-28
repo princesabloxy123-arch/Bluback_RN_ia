@@ -11,8 +11,10 @@ import {
   where,
 } from 'firebase/firestore';
 import {
+  Bot,
   Building2,
   Check,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   CloudDownload,
@@ -27,10 +29,13 @@ import {
   Lock,
   Play,
   Plus,
+  RefreshCw,
   Search,
+  Send,
   ShieldAlert,
   ShoppingBag,
   Sparkles,
+  Trash2,
   Upload,
   Users,
 } from 'lucide-react';
@@ -56,6 +61,8 @@ import {
   ClientApiRecord,
   GeneratedSiteLead,
   GeneratedSiteRecord,
+  ManagerAccessCredential,
+  SiteManagementRecord,
   SiteOrderRecord,
   SiteTemplateType,
 } from '../types/app';
@@ -170,12 +177,28 @@ export const SiteBuilder: React.FC<SiteBuilderProps> = ({ user, initialDraft }) 
   const [advFilter, setAdvFilter] = useState<string>('Todos');
   const [advPage, setAdvPage] = useState(0);
 
-  // Sites, Preview, Leads & Store Orders State
+  // Sites, Preview, Operations, Leads & Store Orders State
   const [sites, setSites] = useState<GeneratedSiteRecord[]>([]);
   const [selectedSite, setSelectedSite] = useState<GeneratedSiteRecord | null>(null);
   const [previewTab, setPreviewTab] = useState<'preview' | 'leads'>('preview');
   const [leads, setLeads] = useState<GeneratedSiteLead[]>([]);
   const [orders, setOrders] = useState<SiteOrderRecord[]>([]);
+  const [records, setRecords] = useState<SiteManagementRecord[]>([]);
+  const [defaultManagerEmail, setDefaultManagerEmail] = useState('');
+  const [managerAccessBySlug, setManagerAccessBySlug] = useState<
+    Record<string, ManagerAccessCredential>
+  >({});
+  const [resettingManager, setResettingManager] = useState(false);
+  const [previewVersion, setPreviewVersion] = useState(0);
+  const [roboPrompt, setRoboPrompt] = useState('');
+  const [roboSending, setRoboSending] = useState(false);
+  const [roboReply, setRoboReply] = useState('');
+  const [newOpCategory, setNewOpCategory] = useState('Pagamentos');
+  const [newOpTitle, setNewOpTitle] = useState('');
+  const [newOpReference, setNewOpReference] = useState('');
+  const [newOpAmount, setNewOpAmount] = useState('');
+  const [opBusyId, setOpBusyId] = useState<string | null>(null);
+  const [opsError, setOpsError] = useState('');
   const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
 
   // Client API & Access Token State
@@ -330,7 +353,7 @@ export const SiteBuilder: React.FC<SiteBuilderProps> = ({ user, initialDraft }) 
     return () => unsub();
   }, [user.provider, user.uid]);
 
-  const loadLeadsAndOrders = useCallback(
+  const loadSiteOperations = useCallback(
     async (slug: string) => {
       try {
         const res = await fetch(`/api/sites/${encodeURIComponent(slug)}/leads`, {
@@ -340,9 +363,13 @@ export const SiteBuilder: React.FC<SiteBuilderProps> = ({ user, initialDraft }) 
         const data = (await res.json()) as {
           leads?: GeneratedSiteLead[];
           orders?: SiteOrderRecord[];
+          records?: SiteManagementRecord[];
+          defaultManagerEmail?: string;
         };
         if (Array.isArray(data.leads)) setLeads(data.leads);
         if (Array.isArray(data.orders)) setOrders(data.orders);
+        if (Array.isArray(data.records)) setRecords(data.records);
+        if (data.defaultManagerEmail) setDefaultManagerEmail(data.defaultManagerEmail);
       } catch {
         // Ignore transient errors
       }
@@ -351,10 +378,17 @@ export const SiteBuilder: React.FC<SiteBuilderProps> = ({ user, initialDraft }) 
   );
 
   useEffect(() => {
-    if (selectedSite && previewTab === 'leads') {
-      void loadLeadsAndOrders(selectedSite.slug);
+    if (selectedSite) {
+      setOpsError('');
+      setRoboReply('');
+      void loadSiteOperations(selectedSite.slug);
+    } else {
+      setLeads([]);
+      setOrders([]);
+      setRecords([]);
+      setDefaultManagerEmail('');
     }
-  }, [loadLeadsAndOrders, previewTab, selectedSite]);
+  }, [loadSiteOperations, selectedSite]);
 
   const runGenerateSite = async (
     promptToUse: string,
@@ -437,10 +471,16 @@ export const SiteBuilder: React.FC<SiteBuilderProps> = ({ user, initialDraft }) 
         }
       }
 
+      if (data.site.defaultManagerAccess) {
+        const cred = data.site.defaultManagerAccess;
+        setManagerAccessBySlug((prev) => ({ ...prev, [data.site!.slug]: cred }));
+      }
       setSites((prev) => [data.site!, ...prev]);
       setSelectedSite(data.site);
       setPreviewTab('preview');
+      setPreviewVersion((v) => v + 1);
       setPrompt('');
+      void loadSiteOperations(data.site.slug);
     } catch {
       setError('Erro de conexão ao gerar projeto com Gemini Hydrogen.');
     } finally {
@@ -451,6 +491,196 @@ export const SiteBuilder: React.FC<SiteBuilderProps> = ({ user, initialDraft }) 
   const handleGenerateSite = (e: React.FormEvent) => {
     e.preventDefault();
     void runGenerateSite(prompt, templateType, subdomain);
+  };
+
+  const handleResetManagerAccess = async () => {
+    if (!selectedSite || resettingManager) return;
+    setResettingManager(true);
+    setOpsError('');
+    try {
+      const res = await fetch(
+        `/api/sites/${encodeURIComponent(selectedSite.slug)}/reset-manager`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${user.token}` },
+        }
+      );
+      const data = await safeParseJson<{ email?: string; passcode?: string }>(res);
+      if (!res.ok || !data.email || !data.passcode) {
+        setOpsError(data.error || 'Não foi possível gerar nova senha de gerenciamento.');
+        return;
+      }
+      setDefaultManagerEmail(data.email);
+      setManagerAccessBySlug((prev) => ({
+        ...prev,
+        [selectedSite.slug]: { email: data.email!, passcode: data.passcode! },
+      }));
+      setPreviewVersion((v) => v + 1);
+    } catch {
+      setOpsError('Erro ao renovar credenciais padrão deste link.');
+    } finally {
+      setResettingManager(false);
+    }
+  };
+
+  const handleSiteRoboCommand = async (e?: React.FormEvent, overridePrompt?: string) => {
+    if (e) e.preventDefault();
+    if (!selectedSite || roboSending) return;
+    const msg = (overridePrompt ?? roboPrompt).trim();
+    if (msg.length < 2) return;
+    setRoboSending(true);
+    setOpsError('');
+    try {
+      const res = await fetch(
+        `/api/sites/${encodeURIComponent(selectedSite.slug)}/ai-assist`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${user.token}`,
+          },
+          body: JSON.stringify({ message: msg }),
+        }
+      );
+      const data = await safeParseJson<{ reply?: string; changed?: boolean }>(res);
+      if (!res.ok) {
+        setOpsError(data.error || 'Robozinho não conseguiu executar o pedido agora.');
+        return;
+      }
+      setRoboReply(data.reply || 'Operação executada e atualizada na tela principal do link.');
+      if (!overridePrompt) setRoboPrompt('');
+      await loadSiteOperations(selectedSite.slug);
+      setPreviewVersion((v) => v + 1);
+    } catch {
+      setOpsError('Erro de conexão com o Robozinho IA deste link.');
+    } finally {
+      setRoboSending(false);
+    }
+  };
+
+  const handleAddSiteRecord = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedSite || newOpTitle.trim().length < 2 || opBusyId) return;
+    setOpBusyId('new');
+    setOpsError('');
+    try {
+      const res = await fetch(
+        `/api/sites/${encodeURIComponent(selectedSite.slug)}/management-records`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${user.token}`,
+          },
+          body: JSON.stringify({
+            category: newOpCategory,
+            title: newOpTitle.trim(),
+            reference: newOpReference.trim(),
+            amount: newOpAmount.trim(),
+            status: 'Ativo',
+          }),
+        }
+      );
+      const data = await safeParseJson<{ ok?: boolean }>(res);
+      if (!res.ok) {
+        setOpsError(data.error || 'Não foi possível inserir o lançamento.');
+        return;
+      }
+      setNewOpTitle('');
+      setNewOpReference('');
+      setNewOpAmount('');
+      await loadSiteOperations(selectedSite.slug);
+      setPreviewVersion((v) => v + 1);
+    } catch {
+      setOpsError('Erro ao inserir lançamento na página.');
+    } finally {
+      setOpBusyId(null);
+    }
+  };
+
+  const handleToggleSiteRecordStatus = async (
+    rec: SiteManagementRecord,
+    nextStatus: string
+  ) => {
+    if (!selectedSite || opBusyId) return;
+    setOpBusyId(rec.id);
+    setOpsError('');
+    try {
+      const res = await fetch(
+        `/api/sites/${encodeURIComponent(selectedSite.slug)}/management-records/${encodeURIComponent(rec.id)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${user.token}`,
+          },
+          body: JSON.stringify({ status: nextStatus }),
+        }
+      );
+      if (!res.ok) {
+        const d = await safeParseJson(res);
+        setOpsError(d.error || 'Erro ao atualizar lançamento.');
+        return;
+      }
+      await loadSiteOperations(selectedSite.slug);
+      setPreviewVersion((v) => v + 1);
+    } catch {
+      setOpsError('Erro de conexão ao atualizar lançamento.');
+    } finally {
+      setOpBusyId(null);
+    }
+  };
+
+  const handleDeleteSiteRecord = async (id: string) => {
+    if (!selectedSite || opBusyId) return;
+    setOpBusyId(id);
+    setOpsError('');
+    try {
+      const res = await fetch(
+        `/api/sites/${encodeURIComponent(selectedSite.slug)}/management-records/${encodeURIComponent(id)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${user.token}` },
+        }
+      );
+      if (!res.ok) {
+        const d = await safeParseJson(res);
+        setOpsError(d.error || 'Erro ao remover lançamento.');
+        return;
+      }
+      await loadSiteOperations(selectedSite.slug);
+      setPreviewVersion((v) => v + 1);
+    } catch {
+      setOpsError('Erro de conexão ao remover lançamento.');
+    } finally {
+      setOpBusyId(null);
+    }
+  };
+
+  const handleDeleteSiteLead = async (id: string) => {
+    if (!selectedSite || opBusyId) return;
+    setOpBusyId(id);
+    setOpsError('');
+    try {
+      const res = await fetch(
+        `/api/sites/${encodeURIComponent(selectedSite.slug)}/leads/${encodeURIComponent(id)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${user.token}` },
+        }
+      );
+      if (!res.ok) {
+        const d = await safeParseJson(res);
+        setOpsError(d.error || 'Erro ao remover cadastro.');
+        return;
+      }
+      await loadSiteOperations(selectedSite.slug);
+      setPreviewVersion((v) => v + 1);
+    } catch {
+      setOpsError('Erro de conexão ao remover cadastro.');
+    } finally {
+      setOpBusyId(null);
+    }
   };
 
   const applyManagementOption = (opt: ManagementOptionItem, generateNow = false) => {
@@ -1293,6 +1523,16 @@ export const SiteBuilder: React.FC<SiteBuilderProps> = ({ user, initialDraft }) 
                       </button>
 
                       <a
+                        href={`${getSitePath(selectedSite)}?painel=1`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-500 text-slate-950 hover:bg-emerald-400 whitespace-nowrap"
+                      >
+                        <span>Dashboard de Controle</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+
+                      <a
                         href={getSitePath(selectedSite)}
                         target="_blank"
                         rel="noopener noreferrer"
@@ -1305,54 +1545,337 @@ export const SiteBuilder: React.FC<SiteBuilderProps> = ({ user, initialDraft }) 
                   </div>
                 </div>
 
-                <div className="px-4 py-2.5 border-b border-slate-800 flex items-center gap-2 bg-[#0E131D]">
+                <div className="px-4 py-2.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-[#0E131D]">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewTab('preview')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                        previewTab === 'preview'
+                          ? 'bg-slate-800 text-white'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Aba do App / Site</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewTab('leads')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                        previewTab === 'leads'
+                          ? 'bg-slate-800 text-cyan-300 font-semibold'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <Users className="w-3.5 h-3.5" />
+                      <span>
+                        Operações do Link ({records.length + leads.length + orders.length})
+                      </span>
+                    </button>
+                  </div>
+
                   <button
                     type="button"
-                    onClick={() => setPreviewTab('preview')}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
-                      previewTab === 'preview'
-                        ? 'bg-slate-800 text-white'
-                        : 'text-slate-400 hover:text-white'
-                    }`}
+                    onClick={() => {
+                      setPreviewVersion((v) => v + 1);
+                      void loadSiteOperations(selectedSite.slug);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] rounded-md bg-[#07090E] border border-slate-800 text-slate-300 hover:text-white"
                   >
-                    <Eye className="w-3.5 h-3.5" />
-                    <span>Aba do App / Site</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPreviewTab('leads')}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
-                      previewTab === 'leads'
-                        ? 'bg-slate-800 text-white'
-                        : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    <Users className="w-3.5 h-3.5" />
-                    <span>Cadastros & Pedidos</span>
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Sincronizar Tela</span>
                   </button>
                 </div>
 
                 {previewTab === 'preview' ? (
                   <div className="flex-1 bg-[#07090E] overflow-hidden">
                     <iframe
+                      key={`${selectedSite.slug}-${previewVersion}`}
                       title={selectedSite.title}
-                      src={getSitePath(selectedSite)}
+                      src={`${getSitePath(selectedSite)}${previewVersion ? `?v=${previewVersion}` : ''}`}
                       className="w-full h-full min-h-[540px] border-0"
                     />
                   </div>
                 ) : (
                   <div className="flex-1 p-5 overflow-y-auto space-y-6">
-                    <div className="flex items-center justify-between">
-                      <h4 className="text-sm font-semibold text-white">
-                        Registros em {selectedSite.title}
-                      </h4>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-sm font-semibold text-white">
+                          Operações & Robozinho em {selectedSite.title}
+                        </h4>
+                        <p className="text-[11px] text-slate-400">
+                          Tudo que for lançado ou respondido pelo Robozinho aparece na tela principal do link gerado.
+                        </p>
+                      </div>
                       <button
                         type="button"
-                        onClick={() => void loadLeadsAndOrders(selectedSite.slug)}
+                        onClick={() => void loadSiteOperations(selectedSite.slug)}
                         className="px-3 py-1 text-xs rounded-md bg-slate-800 text-slate-200 hover:bg-slate-700"
                       >
                         Atualizar
                       </button>
+                    </div>
+
+                    {opsError && (
+                      <div className="p-3 rounded-lg bg-rose-950/50 border border-rose-800/80 text-xs text-rose-200">
+                        {opsError}
+                      </div>
+                    )}
+
+                    {/* Standard Manager Login Credentials */}
+                    {(() => {
+                      const activeCred = managerAccessBySlug[selectedSite.slug];
+                      const effectiveEmail =
+                        activeCred?.email ||
+                        defaultManagerEmail ||
+                        selectedSite.defaultManagerEmail ||
+                        `gestao@${selectedSite.subdomain || 'app'}.blubeck.app`;
+                      return (
+                        <div className="p-4 rounded-xl bg-emerald-950/25 border border-emerald-500/35 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-300">
+                              <KeyRound className="w-4 h-4" />
+                              <span>Login Padrão de Gerenciamento deste Link</span>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={resettingManager}
+                              onClick={() => void handleResetManagerAccess()}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold rounded-lg bg-emerald-500 text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                            >
+                              <RefreshCw className={`w-3 h-3 ${resettingManager ? 'animate-spin' : ''}`} />
+                              <span>
+                                {resettingManager
+                                  ? 'Gerando...'
+                                  : activeCred?.passcode
+                                    ? 'Gerar Nova Senha Padrão'
+                                    : 'Gerar / Ver Senha Padrão'}
+                              </span>
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                            <div className="p-2.5 rounded-lg bg-[#07090E] border border-slate-800 space-y-1">
+                              <div className="text-[10px] font-mono text-slate-400">
+                                Login / E-mail Padrão
+                              </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-mono text-cyan-300 truncate">
+                                  {effectiveEmail}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyText('mgr-email', effectiveEmail)}
+                                  className="px-2 py-0.5 text-[10px] rounded bg-slate-800 text-slate-200 hover:text-white shrink-0"
+                                >
+                                  {copiedCred === 'mgr-email' ? 'Copiado' : 'Copiar'}
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="p-2.5 rounded-lg bg-[#07090E] border border-slate-800 space-y-1">
+                              <div className="text-[10px] font-mono text-slate-400">
+                                Senha Padrão (também aceita usuário master + Senha Master)
+                              </div>
+                              {activeCred?.passcode ? (
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-mono text-emerald-300 font-semibold">
+                                    {activeCred.passcode}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopyText('mgr-pass', activeCred.passcode)}
+                                    className="px-2 py-0.5 text-[10px] rounded bg-slate-800 text-slate-200 hover:text-white shrink-0"
+                                  >
+                                    {copiedCred === 'mgr-pass' ? 'Copiado' : 'Copiar'}
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="text-[11px] text-slate-400">
+                                  Clique em &quot;Gerar / Ver Senha Padrão&quot; ou entre dentro do link usando{' '}
+                                  <span className="font-mono text-amber-300">master</span> e sua Senha Master.
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Embedded Robozinho AI Assistant Control */}
+                    <div className="p-4 rounded-xl bg-[#07090E] border border-cyan-500/35 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="inline-flex items-center gap-2 text-xs font-semibold text-cyan-300">
+                          <Bot className="w-4 h-4 text-cyan-400" />
+                          <span>Robozinho Inteligente deste Link (Operação por Texto Livre)</span>
+                        </div>
+                        <span className="text-[10px] font-mono text-slate-400">Sem códigos</span>
+                      </div>
+
+                      <form onSubmit={(e) => void handleSiteRoboCommand(e)} className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          value={roboPrompt}
+                          onChange={(e) => setRoboPrompt(e.target.value)}
+                          placeholder="Descreva o que deseja: cadastrar pessoa, lançar pagamento, estoque, evento ou criar seção..."
+                          className="flex-1 px-3 py-2 text-xs bg-[#0A0F18] border border-slate-800 rounded-lg text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+                        />
+                        <button
+                          type="submit"
+                          disabled={roboSending || roboPrompt.trim().length < 2}
+                          className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-cyan-500 text-slate-950 hover:bg-cyan-400 disabled:opacity-50 shrink-0"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>{roboSending ? 'Executando...' : 'Pedir ao Robozinho'}</span>
+                        </button>
+                      </form>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {[
+                          'Lance um novo pagamento de R$ 150,00 como Pago na tela principal',
+                          'Cadastre um cliente VIP e confirme participação no evento',
+                          'Adicione um módulo informativo de horários e atendimento na página',
+                        ].map((chip) => (
+                          <button
+                            key={chip}
+                            type="button"
+                            disabled={roboSending}
+                            onClick={() => void handleSiteRoboCommand(undefined, chip)}
+                            className="px-2.5 py-1 text-[11px] rounded-md bg-slate-900 border border-slate-800 text-slate-300 hover:border-cyan-500/50 hover:text-white disabled:opacity-50"
+                          >
+                            {chip}
+                          </button>
+                        ))}
+                      </div>
+
+                      {roboReply && (
+                        <div className="p-3 rounded-lg bg-cyan-950/30 border border-cyan-500/30 text-xs text-cyan-100">
+                          <span className="font-semibold text-cyan-300">Robozinho: </span>
+                          {roboReply}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Live Management Operations (displayed on main screen of the link) */}
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-white">
+                          Lançamentos Visíveis na Tela Principal do Link ({records.length})
+                        </span>
+                      </div>
+
+                      <form
+                        onSubmit={handleAddSiteRecord}
+                        className="p-3 rounded-lg bg-[#07090E] border border-slate-800 grid grid-cols-1 sm:grid-cols-12 gap-2"
+                      >
+                        <select
+                          value={newOpCategory}
+                          onChange={(e) => setNewOpCategory(e.target.value)}
+                          className="sm:col-span-3 px-2.5 py-1.5 text-xs bg-[#0A0F18] border border-slate-800 rounded-md text-slate-200 focus:outline-none focus:border-cyan-500"
+                        >
+                          <option value="Pagamentos">Pagamentos</option>
+                          <option value="Eventos">Eventos</option>
+                          <option value="Estoque">Estoque</option>
+                          <option value="Clientes">Clientes</option>
+                          <option value="Agenda">Agenda</option>
+                          <option value="Geral">Geral</option>
+                        </select>
+                        <input
+                          type="text"
+                          required
+                          value={newOpTitle}
+                          onChange={(e) => setNewOpTitle(e.target.value)}
+                          placeholder="Descrição da operação..."
+                          className="sm:col-span-4 px-2.5 py-1.5 text-xs bg-[#0A0F18] border border-slate-800 rounded-md text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+                        />
+                        <input
+                          type="text"
+                          value={newOpReference}
+                          onChange={(e) => setNewOpReference(e.target.value)}
+                          placeholder="Responsável / Ref."
+                          className="sm:col-span-2 px-2.5 py-1.5 text-xs bg-[#0A0F18] border border-slate-800 rounded-md text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+                        />
+                        <input
+                          type="text"
+                          value={newOpAmount}
+                          onChange={(e) => setNewOpAmount(e.target.value)}
+                          placeholder="R$ / Qtd"
+                          className="sm:col-span-2 px-2.5 py-1.5 text-xs bg-[#0A0F18] border border-slate-800 rounded-md text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+                        />
+                        <button
+                          type="submit"
+                          disabled={opBusyId === 'new' || newOpTitle.trim().length < 2}
+                          className="sm:col-span-1 inline-flex items-center justify-center px-2.5 py-1.5 rounded-md bg-cyan-500 text-slate-950 font-semibold text-xs hover:bg-cyan-400 disabled:opacity-50"
+                        >
+                          <Plus className="w-4 h-4" />
+                        </button>
+                      </form>
+
+                      {records.length === 0 ? (
+                        <p className="text-xs text-slate-500">
+                          Nenhum lançamento ainda. Adicione acima ou peça ao Robozinho.
+                        </p>
+                      ) : (
+                        <div className="space-y-2">
+                          {records.map((rec) => (
+                            <div
+                              key={rec.id}
+                              className="p-3 rounded-lg bg-[#07090E] border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs"
+                            >
+                              <div className="space-y-1 min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="px-2 py-0.5 text-[10px] font-mono rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                                    {rec.category}
+                                  </span>
+                                  <span
+                                    className={`px-2 py-0.5 text-[10px] font-mono rounded ${
+                                      rec.status === 'Pago' || rec.status === 'Concluído'
+                                        ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                                        : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                                    }`}
+                                  >
+                                    {rec.status}
+                                  </span>
+                                  <span className="font-semibold text-white">{rec.title}</span>
+                                </div>
+                                <div className="text-[11px] text-slate-400">
+                                  {rec.reference || 'Sem referência'}
+                                  {rec.amount ? ` · ${rec.amount}` : ''}
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={opBusyId === rec.id}
+                                  onClick={() => void handleToggleSiteRecordStatus(rec, 'Pago')}
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded bg-emerald-950/60 border border-emerald-700/60 text-emerald-200 hover:bg-emerald-900/60"
+                                >
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  <span>Pago</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={opBusyId === rec.id}
+                                  onClick={() => void handleToggleSiteRecordStatus(rec, 'Concluído')}
+                                  className="px-2 py-1 text-[11px] rounded bg-slate-800 text-slate-200 hover:bg-slate-700"
+                                >
+                                  Concluir
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={opBusyId === rec.id}
+                                  onClick={() => void handleDeleteSiteRecord(rec.id)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded bg-rose-950/60 border border-rose-800/70 text-rose-200 hover:bg-rose-900/60"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     {/* Store Orders */}
@@ -1390,7 +1913,7 @@ export const SiteBuilder: React.FC<SiteBuilderProps> = ({ user, initialDraft }) 
                     {/* Leads / Form Submissions */}
                     <div className="space-y-2.5">
                       <div className="text-xs font-semibold text-slate-300">
-                        Cadastros de Formulário / Membros ({leads.length})
+                        Pessoas Cadastradas & Formulários ({leads.length})
                       </div>
                       {leads.length === 0 ? (
                         <p className="text-xs text-slate-500">
@@ -1402,11 +1925,21 @@ export const SiteBuilder: React.FC<SiteBuilderProps> = ({ user, initialDraft }) 
                             key={lead.id}
                             className="p-3.5 rounded-lg bg-[#07090E] border border-slate-800 space-y-1 text-xs"
                           >
-                            <div className="flex items-center justify-between">
+                            <div className="flex items-center justify-between gap-2">
                               <span className="font-semibold text-white">{lead.name}</span>
-                              <span className="font-mono text-[11px] text-slate-500">
-                                {new Date(lead.createdAt).toLocaleString('pt-BR')}
-                              </span>
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono text-[11px] text-slate-500">
+                                  {new Date(lead.createdAt).toLocaleString('pt-BR')}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={opBusyId === lead.id}
+                                  onClick={() => void handleDeleteSiteLead(lead.id)}
+                                  className="p-1 rounded bg-rose-950/60 border border-rose-800/70 text-rose-200 hover:bg-rose-900/60"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
                             </div>
                             <div className="text-cyan-300">{lead.email}</div>
                             {lead.phone && <div className="text-slate-300 font-mono">{lead.phone}</div>}

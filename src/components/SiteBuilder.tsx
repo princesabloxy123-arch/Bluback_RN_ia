@@ -263,8 +263,13 @@ export const SiteBuilder: React.FC<SiteBuilderProps> = ({ user, initialDraft }) 
     const unsub = onSnapshot(
       doc(db, 'users', user.uid),
       (snap) => {
-        if (snap.exists() && snap.data()?.advancedUnlocked === true) {
+        if (!snap.exists()) return;
+        const data = snap.data();
+        if (data?.advancedUnlocked === true) {
           setFirestoreAdvancedUnlocked(true);
+        }
+        if (data?.basicUnlocked === true || data?.advancedUnlocked === true) {
+          void loadBilling();
         }
       },
       () => {
@@ -272,7 +277,7 @@ export const SiteBuilder: React.FC<SiteBuilderProps> = ({ user, initialDraft }) 
       }
     );
     return () => unsub();
-  }, [user.provider, user.uid]);
+  }, [loadBilling, user.provider, user.uid]);
 
   const canUseAdvanced =
     user.role === 'admin' ||
@@ -438,7 +443,7 @@ export const SiteBuilder: React.FC<SiteBuilderProps> = ({ user, initialDraft }) 
       if (res.status === 402 || data.paymentRequired) {
         setPaymentReason(
           data.error ||
-            'Você atingiu o limite de 3 links gratuitos. Realize o pagamento mensal de R$ 100,00 via PIX CPF 330.048.558.44 (Raimundo Netto).'
+            'Você atingiu o limite gratuito (10 pesquisas / 3 links). Compre o acesso (R$ 100,00/mês via PIX CPF 330.048.558.44 · Raimundo Netto) e solicite liberação ao Administrador.'
         );
         setPaymentModalOpen(true);
         void loadBilling();
@@ -963,7 +968,7 @@ export const SiteBuilder: React.FC<SiteBuilderProps> = ({ user, initialDraft }) 
                     ? 'Modo Avançado Liberado'
                     : billingStatus?.basicUnlocked
                       ? 'Área Básica Liberada'
-                      : `Links: ${billingStatus?.linksUsed ?? 0}/${billingStatus?.freeLimit ?? 3} grátis · R$ 100/mês`}
+                      : `Pesquisas: ${billingStatus?.searchesUsed ?? 0}/${billingStatus?.freeSearchLimit ?? 10} · Links: ${billingStatus?.linksUsed ?? 0}/${billingStatus?.freeLimit ?? 3}`}
             </span>
           </button>
 

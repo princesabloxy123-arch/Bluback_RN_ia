@@ -20,8 +20,36 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+    app.get('/manifest.json', (_req, res) => {
+      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.sendFile(path.join(distDir, 'manifest.webmanifest'));
+    });
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.webmanifest')) {
+            res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+            res.setHeader('Access-Control-Allow-Origin', '*');
+          } else if (
+            filePath.endsWith('/sw.js') ||
+            filePath.endsWith('\\sw.js') ||
+            filePath.endsWith('registerSW.js')
+          ) {
+            res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+            res.setHeader('Service-Worker-Allowed', '/');
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          } else if (/\.(png|ico|svg)$/i.test(filePath)) {
+            res.setHeader('Access-Control-Allow-Origin', '*');
+          }
+        },
+      })
+    );
+    app.get('*', (req, res) => {
+      if (/\.[a-z0-9]{2,12}$/i.test(req.path)) {
+        res.status(404).end();
+        return;
+      }
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

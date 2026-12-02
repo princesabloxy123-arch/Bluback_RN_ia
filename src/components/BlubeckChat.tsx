@@ -253,8 +253,13 @@ export const BlubeckChat: React.FC<BlubeckChatProps> = ({ user, onSendToSiteBuil
     const unsub = onSnapshot(
       doc(db, 'users', user.uid),
       (snap) => {
-        if (snap.exists() && snap.data()?.advancedUnlocked === true) {
+        if (!snap.exists()) return;
+        const data = snap.data();
+        if (data?.advancedUnlocked === true) {
           setFirestoreAdvancedUnlocked(true);
+        }
+        if (data?.basicUnlocked === true || data?.advancedUnlocked === true) {
+          void loadBilling();
         }
       },
       () => {
@@ -262,7 +267,7 @@ export const BlubeckChat: React.FC<BlubeckChatProps> = ({ user, onSendToSiteBuil
       }
     );
     return () => unsub();
-  }, [isFirestoreBacked, user.uid]);
+  }, [isFirestoreBacked, loadBilling, user.uid]);
 
   const canUseAdvanced =
     user.role === 'admin' ||
@@ -704,7 +709,7 @@ export const BlubeckChat: React.FC<BlubeckChatProps> = ({ user, onSendToSiteBuil
       if (res.status === 402 || data.paymentRequired) {
         setPaymentReason(
           data.error ||
-            'Você atingiu o limite de 3 links gratuitos. Realize o pagamento mensal de R$ 100,00 via PIX CPF 330.048.558.44 (Raimundo Netto).'
+            'Você atingiu o limite de 10 pesquisas gratuitas. Compre o acesso (R$ 100,00/mês via PIX CPF 330.048.558.44 · Raimundo Netto) e entre em contato com o Administrador para liberar via Painel do Administrador.'
         );
         setPaymentModalOpen(true);
         void loadBilling();
@@ -792,15 +797,28 @@ export const BlubeckChat: React.FC<BlubeckChatProps> = ({ user, onSendToSiteBuil
         },
         body: JSON.stringify({ clientNeed: clientNeed.trim() }),
       });
-      const data = (await res.json()) as {
+      const data = await safeParseJson<{
         summary?: string;
         recommendedOptions?: Array<{ title: string; track: string; prompt: string }>;
         recommendedSitePrompt?: string;
-        error?: string;
-      };
+        billing?: BillingStatusInfo;
+        paymentRequired?: boolean;
+      }>(res);
+      if (res.status === 402 || data.paymentRequired) {
+        setPaymentReason(
+          data.error ||
+            'Você atingiu a cota gratuita de 10 pesquisas. Compre o acesso e entre em contato com o Administrador para liberar no Painel.'
+        );
+        setPaymentModalOpen(true);
+        void loadBilling();
+        return;
+      }
       if (!res.ok) {
         setRecError(data.error || 'Não foi possível gerar recomendações.');
         return;
+      }
+      if (data.billing) {
+        setBillingStatus(data.billing);
       }
       setRecResult(data);
     } catch {
@@ -1581,7 +1599,7 @@ export const BlubeckChat: React.FC<BlubeckChatProps> = ({ user, onSendToSiteBuil
                   : (modeTier === 'basic' && billingStatus?.basicUnlocked) ||
                       (modeTier === 'advanced' && billingStatus?.advancedUnlocked)
                     ? 'Acesso Liberado'
-                    : `Links: ${billingStatus?.linksUsed ?? 0}/${billingStatus?.freeLimit ?? 3}`}
+                    : `Pesquisas: ${billingStatus?.searchesUsed ?? 0}/${billingStatus?.freeSearchLimit ?? 10} grátis`}
               </span>
             </button>
 

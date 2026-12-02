@@ -1,6 +1,6 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
-import { ChevronLeft, ChevronRight, Compass, Cpu, Network, Phone, Search, Terminal as TerminalIcon } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Compass, Cpu, CreditCard, Lock, Network, Phone, Search, Terminal as TerminalIcon } from 'lucide-react';
 import {
   DIAGNOSTIC_CATEGORIES,
   DiagnosticModuleItem,
@@ -8,7 +8,9 @@ import {
   TOTAL_DIAGNOSTIC_MODULES,
 } from '../data/diagnosticCatalog';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { AuthUser, NumberingResult, SelfNetworkInfo } from '../types/app';
+import { safeParseJson } from '../lib/safeJson';
+import { AuthUser, BillingStatusInfo, NumberingResult, SelfNetworkInfo } from '../types/app';
+import { PaymentUnlockModal } from './PaymentUnlockModal';
 
 interface DetectiveTerminalProps {
   user: AuthUser;
@@ -40,6 +42,28 @@ export const DetectiveTerminal: React.FC<DetectiveTerminalProps> = ({ user }) =>
   const [categoryFilter, setCategoryFilter] = useState<string>('Todas');
   const [page, setPage] = useState(0);
   const [explainingCode, setExplainingCode] = useState<string | null>(null);
+
+  // 10-search quota & payment unlock modal state
+  const [billingStatus, setBillingStatus] = useState<BillingStatusInfo | null>(null);
+  const [paymentModalOpen, setPaymentModalOpen] = useState(false);
+  const [paymentReason, setPaymentReason] = useState('');
+
+  const loadBilling = useCallback(async () => {
+    try {
+      const res = await fetch('/api/billing/status', {
+        headers: { Authorization: `Bearer ${user.token}` },
+      });
+      if (!res.ok) return;
+      const data = await safeParseJson<BillingStatusInfo>(res);
+      setBillingStatus(data);
+    } catch {
+      // Ignore transient errors
+    }
+  }, [user.token]);
+
+  useEffect(() => {
+    void loadBilling();
+  }, [loadBilling]);
 
   // Terminal console
   const [cmdInput, setCmdInput] = useState('');
@@ -109,11 +133,24 @@ export const DetectiveTerminal: React.FC<DetectiveTerminalProps> = ({ user }) =>
         },
         body: JSON.stringify({ phoneNumber: phoneInput.trim() }),
       });
-      const data = (await res.json()) as NumberingResult & { error?: string };
+      const data = await safeParseJson<
+        NumberingResult & { billing?: BillingStatusInfo; paymentRequired?: boolean }
+      >(res);
+      if (res.status === 402 || data.paymentRequired) {
+        const msg =
+          data.error ||
+          'Cota gratuita de 10 pesquisas excedida. Compre o acesso e contate o Administrador para liberar no Painel.';
+        appendLine('AVISO', msg);
+        setPaymentReason(msg);
+        setPaymentModalOpen(true);
+        void loadBilling();
+        return;
+      }
       if (!res.ok) {
         appendLine('AVISO', data.error || 'Número inválido.');
         return;
       }
+      if (data.billing) setBillingStatus(data.billing);
       setNumberingResult(data);
       const summary = `${data.e164} · ${data.country} · ${data.state} · ${data.region} · Cidades principais: ${data.cities.join(', ') || 'Conforme DDI'} · ${data.lineType}`;
       appendLine('DADOS', summary);
@@ -198,11 +235,26 @@ export const DetectiveTerminal: React.FC<DetectiveTerminalProps> = ({ user }) =>
           commandInput: mod.command,
         }),
       });
-      const data = (await res.json()) as { explanation?: string; error?: string };
+      const data = await safeParseJson<{
+        explanation?: string;
+        billing?: BillingStatusInfo;
+        paymentRequired?: boolean;
+      }>(res);
+      if (res.status === 402 || data.paymentRequired) {
+        const msg =
+          data.error ||
+          'Cota gratuita de 10 pesquisas excedida. Compre o acesso e contate o Administrador para liberar no Painel.';
+        appendLine('AVISO', msg);
+        setPaymentReason(msg);
+        setPaymentModalOpen(true);
+        void loadBilling();
+        return;
+      }
       if (!res.ok) {
         appendLine('AVISO', data.error || 'Falha ao obter explicação da IA.');
         return;
       }
+      if (data.billing) setBillingStatus(data.billing);
       appendLine('BLUBECK IA', data.explanation || 'Explicação concluída.');
     } catch {
       appendLine('AVISO', 'Erro de rede ao solicitar explicação ao servidor.');
@@ -238,9 +290,22 @@ export const DetectiveTerminal: React.FC<DetectiveTerminalProps> = ({ user }) =>
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.token}` },
         body: JSON.stringify({ phoneNumber: num }),
       });
-      const data = (await res.json()) as NumberingResult & { error?: string };
+      const data = await safeParseJson<
+        NumberingResult & { billing?: BillingStatusInfo; paymentRequired?: boolean }
+      >(res);
+      if (res.status === 402 || data.paymentRequired) {
+        const msg =
+          data.error ||
+          'Cota gratuita de 10 pesquisas excedida. Compre o acesso e contate o Administrador para liberar no Painel.';
+        appendLine('AVISO', msg);
+        setPaymentReason(msg);
+        setPaymentModalOpen(true);
+        void loadBilling();
+        return;
+      }
       if (!res.ok) appendLine('AVISO', data.error || 'Erro ao analisar DDD.');
       else {
+        if (data.billing) setBillingStatus(data.billing);
         setNumberingResult(data);
         appendLine('DADOS', `${data.e164} · ${data.state} · ${data.region} · ${data.cities.join(', ')}`);
       }
@@ -270,9 +335,26 @@ export const DetectiveTerminal: React.FC<DetectiveTerminalProps> = ({ user }) =>
           commandInput: raw,
         }),
       });
-      const data = (await res.json()) as { explanation?: string; error?: string };
+      const data = await safeParseJson<{
+        explanation?: string;
+        billing?: BillingStatusInfo;
+        paymentRequired?: boolean;
+      }>(res);
+      if (res.status === 402 || data.paymentRequired) {
+        const msg =
+          data.error ||
+          'Cota gratuita de 10 pesquisas excedida. Compre o acesso e contate o Administrador para liberar no Painel.';
+        appendLine('AVISO', msg);
+        setPaymentReason(msg);
+        setPaymentModalOpen(true);
+        void loadBilling();
+        return;
+      }
       if (!res.ok) appendLine('AVISO', data.error || 'Não foi possível explicar o comando.');
-      else appendLine('BLUBECK IA', data.explanation || '');
+      else {
+        if (data.billing) setBillingStatus(data.billing);
+        appendLine('BLUBECK IA', data.explanation || '');
+      }
     } catch {
       appendLine('AVISO', 'Falha de comunicação com o terminal Blubeck.');
     }
@@ -563,13 +645,38 @@ export const DetectiveTerminal: React.FC<DetectiveTerminalProps> = ({ user }) =>
             <TerminalIcon className="w-4 h-4 text-cyan-400" />
             <span>Terminal Blubeck · Explicador IA em Tempo Real</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setLines([])}
-            className="text-xs font-mono text-slate-400 hover:text-white transition-colors"
-          >
-            clear
-          </button>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setPaymentReason('');
+                setPaymentModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-sans font-medium rounded-lg bg-[#07090E] border border-amber-500/40 text-amber-300 hover:border-amber-400 transition-colors whitespace-nowrap"
+            >
+              {billingStatus?.unlimited ||
+              billingStatus?.basicUnlocked ||
+              billingStatus?.advancedUnlocked ? (
+                <CreditCard className="w-3 h-3 text-emerald-400" />
+              ) : (
+                <Lock className="w-3 h-3 text-amber-400" />
+              )}
+              <span>
+                {billingStatus?.unlimited
+                  ? 'Admin Ilimitado'
+                  : billingStatus?.basicUnlocked || billingStatus?.advancedUnlocked
+                    ? 'Acesso Liberado'
+                    : `Pesquisas: ${billingStatus?.searchesUsed ?? 0}/${billingStatus?.freeSearchLimit ?? 10} grátis`}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setLines([])}
+              className="text-xs font-mono text-slate-400 hover:text-white transition-colors"
+            >
+              clear
+            </button>
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-2.5 font-mono text-xs leading-relaxed">
@@ -624,6 +731,15 @@ export const DetectiveTerminal: React.FC<DetectiveTerminalProps> = ({ user }) =>
           </button>
         </form>
       </div>
+      <PaymentUnlockModal
+        isOpen={paymentModalOpen}
+        user={user}
+        billing={billingStatus}
+        defaultTier="both"
+        reasonMessage={paymentReason}
+        onClose={() => setPaymentModalOpen(false)}
+        onBillingUpdated={(next) => setBillingStatus(next)}
+      />
     </div>
   );
 };

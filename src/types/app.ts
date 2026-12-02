@@ -20,6 +20,7 @@ export interface UserProfileRecord {
   deviceSummary: string;
   lastIp: string;
   lastRegion: string;
+  searchesUsed?: number;
   linksUsed?: number;
   basicUnlocked?: boolean;
   advancedUnlocked?: boolean;
@@ -294,6 +295,8 @@ export interface PaymentRequestRecord {
 }
 
 export interface BillingStatusInfo {
+  searchesUsed: number;
+  freeSearchLimit: number;
   linksUsed: number;
   freeLimit: number;
   unlimited: boolean;

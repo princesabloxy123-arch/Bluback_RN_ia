@@ -32,6 +32,7 @@ interface GeneratedCredentialResult {
 
 interface ServerBillingSummary {
   uid: string;
+  searchesUsed: number;
   linksUsed: number;
   basicUnlocked: boolean;
   advancedUnlocked: boolean;
@@ -244,6 +245,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
         if (!srv) return u;
         return {
           ...u,
+          searchesUsed: Math.max(u.searchesUsed ?? 0, srv.searchesUsed ?? 0),
           linksUsed: Math.max(u.linksUsed ?? 0, srv.linksUsed),
           basicUnlocked: srv.basicUnlocked || Boolean(u.basicUnlocked),
           advancedUnlocked: srv.advancedUnlocked || Boolean(u.advancedUnlocked),
@@ -371,7 +373,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
     targetName?: string;
     accessTier: 'basic' | 'advanced' | 'both' | 'none';
     requestId?: string;
-    action?: 'approve' | 'reject';
+    action?: 'approve' | 'reject' | 'reset_quota';
   }) => {
     if (!adminToken || updatingAccessUid) return;
     setUpdatingAccessUid(params.targetUid);
@@ -393,7 +395,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
 
       if (user.provider === 'google' && user.role === 'admin') {
         const hasFsUser = firestoreUsers.some((u) => u.uid === params.targetUid);
-        if (hasFsUser && params.action !== 'reject') {
+        if (hasFsUser && params.action !== 'reject' && params.action !== 'reset_quota') {
           const basicUnlocked = params.accessTier === 'basic' || params.accessTier === 'both';
           const advancedUnlocked = params.accessTier === 'advanced' || params.accessTier === 'both';
           const subscriptionStatus =
@@ -855,7 +857,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
 
         {allPaymentRequests.length === 0 ? (
           <div className="p-4 rounded-lg bg-[#07090E] border border-slate-800 text-xs text-slate-400">
-            Nenhuma solicitação de pagamento registrada até o momento. Quando um usuário ultrapassar 3 links e informar o comprovante PIX, a solicitação aparecerá aqui para liberação no Básico ou Avançado.
+            Nenhuma solicitação de pagamento registrada até o momento. Quando um usuário ultrapassar a cota gratuita de 10 pesquisas (ou 3 links) e informar o comprovante PIX, a solicitação aparecerá aqui para liberação no Básico ou Avançado.
           </div>
         ) : (
           <div className="space-y-2.5 max-h-[280px] overflow-y-auto pr-1">
@@ -1118,8 +1120,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
                     </div>
                   </td>
                   <td className="py-3 px-3">
-                    <div className="font-mono text-[11px] text-slate-200">
-                      Links: {u.linksUsed ?? 0}/3
+                    <div
+                      className={`font-mono text-[11px] ${
+                        (u.searchesUsed ?? 0) >= 10 && !u.basicUnlocked && !u.advancedUnlocked
+                          ? 'text-amber-300 font-semibold'
+                          : 'text-slate-200'
+                      }`}
+                    >
+                      Pesquisas: {u.searchesUsed ?? 0}/10 · Links: {u.linksUsed ?? 0}/3
                     </div>
                     <div className="flex flex-wrap gap-1 mt-1 text-[10px] font-mono">
                       {u.basicUnlocked && (
@@ -1133,8 +1141,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
                         </span>
                       )}
                       {!u.basicUnlocked && !u.advancedUnlocked && (
-                        <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
-                          {u.subscriptionStatus === 'pending_payment' ? 'Pgto Pendente' : 'Gratuito (3)'}
+                        <span
+                          className={`px-1.5 py-0.5 rounded ${
+                            (u.searchesUsed ?? 0) >= 10
+                              ? 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
+                              : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {u.subscriptionStatus === 'pending_payment'
+                            ? 'Pgto Pendente'
+                            : (u.searchesUsed ?? 0) >= 10
+                              ? 'Cota Excedida (10/10)'
+                              : 'Gratuito (10 pesq.)'}
                         </span>
                       )}
                     </div>
@@ -1217,6 +1235,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
                         >
                           <Lock className="w-3 h-3" />
                           <span>Bloquear</span>
+                        </button>
+                      )}
+
+                      {((u.searchesUsed ?? 0) > 0 || (u.linksUsed ?? 0) > 0) && (
+                        <button
+                          type="button"
+                          disabled={updatingAccessUid === u.uid}
+                          onClick={() =>
+                            void handleSetUserAccess({
+                              targetUid: u.uid,
+                              targetEmail: u.email,
+                              targetName: u.displayName,
+                              accessTier: 'none',
+                              action: 'reset_quota',
+                            })
+                          }
+                          title="Zerar contador de 10 pesquisas e 3 links"
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[10px] rounded bg-slate-800 text-amber-300 hover:bg-amber-500 hover:text-slate-950 disabled:opacity-40"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>Zerar Cota</span>
                         </button>
                       )}
 

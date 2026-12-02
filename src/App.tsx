@@ -9,6 +9,8 @@ import { DetectiveTerminal } from './components/DetectiveTerminal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FloatingPromoVideo } from './components/FloatingPromoVideo';
 import { FloatingRoamingBrain } from './components/NeuralBrainCanvas';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { SiteBuilder, SiteBuilderDraft } from './components/SiteBuilder';
 import { auth, testFirestoreConnection } from './lib/firebase';
 import { AuthUser } from './types/app';
@@ -77,6 +79,7 @@ export default function App() {
     <ErrorBoundary>
       <FloatingRoamingBrain />
       <FloatingPromoVideo />
+      <OfflineIndicator />
       {!user ? (
         <AuthPortal onAuthenticated={(authedUser) => setUser(authedUser)} />
       ) : (
@@ -135,8 +138,9 @@ export default function App() {
                 </button>
               </nav>
 
-              {/* Zone 3: 1 primary action */}
+              {/* Zone 3: Primary action + PWA Install */}
               <div className="flex items-center gap-3 shrink-0">
+                <PWAInstallButton />
                 <span className="hidden md:inline text-xs text-slate-400 truncate max-w-[160px]">
                   {user.displayName}
                 </span>

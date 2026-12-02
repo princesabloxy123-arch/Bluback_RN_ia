@@ -39,8 +39,13 @@ export const PaymentUnlockModal: React.FC<PaymentUnlockModalProps> = ({
   const pixCpf = billing?.pixCpf || '330.048.558.44';
   const recipientName = billing?.recipientName || 'Raimundo Netto';
   const monthlyPrice = billing?.monthlyPriceBrl ?? 100;
+  const searchesUsed = billing?.searchesUsed ?? 0;
+  const freeSearchLimit = billing?.freeSearchLimit ?? 10;
   const linksUsed = billing?.linksUsed ?? 0;
   const freeLimit = billing?.freeLimit ?? 3;
+  const directWhatsAppUrl = `https://wa.me/5596981153517?text=${encodeURIComponent(
+    `Olá Administrador ${recipientName}, atingi o limite de ${searchesUsed}/${freeSearchLimit} pesquisas na Blubeck e quero comprar/liberar meu acesso pelo Painel do Administrador. E-mail cadastrado: ${user.email}`
+  )}`;
 
   const handleCopyCpf = () => {
     void navigator.clipboard.writeText(pixCpf);
@@ -139,7 +144,7 @@ export const PaymentUnlockModal: React.FC<PaymentUnlockModalProps> = ({
                 Liberação de Acesso · Plano Mensal R$ {monthlyPrice},00
               </h3>
               <p className="text-[11px] text-slate-400">
-                Limite gratuito: {linksUsed}/{freeLimit} links utilizados
+                Cota gratuita: {searchesUsed}/{freeSearchLimit} pesquisas · {linksUsed}/{freeLimit} links
               </p>
             </div>
           </div>
@@ -203,7 +208,7 @@ export const PaymentUnlockModal: React.FC<PaymentUnlockModalProps> = ({
             </div>
 
             <p className="text-[11px] text-slate-400 leading-relaxed">
-              Após realizar o PIX de R$ {monthlyPrice},00 para o CPF acima, envie o comprovante/identificador abaixo. O Administrador Master Raimundo Netto liberará seu cadastro no painel para a Área Básica e/ou Modo Avançado.
+              Após utilizar suas {freeSearchLimit} pesquisas gratuitas, faça o PIX de R$ {monthlyPrice},00 para o CPF acima, envie o comprovante/identificador abaixo e entre em contato com o Administrador ({recipientName}) para ele liberar seu acesso no Painel do Administrador.
             </p>
           </div>
 
@@ -287,21 +292,32 @@ export const PaymentUnlockModal: React.FC<PaymentUnlockModalProps> = ({
                 />
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="px-3.5 py-2 text-xs font-medium rounded-lg bg-slate-800 text-slate-300 hover:text-white"
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <a
+                  href={directWhatsAppUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500 hover:text-slate-950 transition-colors"
                 >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting || paymentReference.trim().length < 3}
-                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-cyan-500 text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
-                >
-                  {submitting ? 'Enviando...' : 'Informar Pagamento e Solicitar Liberação'}
-                </button>
+                  <span>Falar c/ Administrador (96) 98115-3517</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="px-3.5 py-2 text-xs font-medium rounded-lg bg-slate-800 text-slate-300 hover:text-white"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={submitting || paymentReference.trim().length < 3}
+                    className="px-4 py-2 text-xs font-semibold rounded-lg bg-cyan-500 text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
+                  >
+                    {submitting ? 'Enviando...' : 'Informar Pagamento e Solicitar Liberação'}
+                  </button>
+                </div>
               </div>
             </form>
           )}

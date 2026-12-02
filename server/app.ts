@@ -18,11 +18,16 @@ const __dirname = path.dirname(__filename);
 const ADMIN_BOOTSTRAP_EMAIL = 'princesabloxy123@gmail.com';
 const ADMIN_WHATSAPP_NUMBER = '5596981153517';
 const FREE_LINK_LIMIT = 3;
+const FREE_SEARCH_LIMIT = 10;
 const MONTHLY_PLAN_BRL = 100;
 const ADMIN_RECIPIENT_NAME = 'Raimundo Netto';
 const ADMIN_PIX_CPF = '330.048.558.44';
 
-function loadFirebaseApiKey(): string {
+function loadFirebaseConfig(): {
+  apiKey: string;
+  projectId: string;
+  firestoreDatabaseId: string;
+} {
   const candidates = [
     path.resolve(process.cwd(), 'firebase-applet-config.json'),
     path.resolve(__dirname, '..', 'firebase-applet-config.json'),
@@ -31,17 +36,31 @@ function loadFirebaseApiKey(): string {
   for (const cfgPath of candidates) {
     try {
       if (fs.existsSync(cfgPath)) {
-        const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as { apiKey?: string };
-        if (raw.apiKey) return raw.apiKey;
+        const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as {
+          apiKey?: string;
+          projectId?: string;
+          firestoreDatabaseId?: string;
+        };
+        if (raw.apiKey) {
+          return {
+            apiKey: raw.apiKey,
+            projectId: raw.projectId || '',
+            firestoreDatabaseId: raw.firestoreDatabaseId || '(default)',
+          };
+        }
       }
     } catch {
       // Ignore malformed candidate
     }
   }
-  return '';
+  return { apiKey: '', projectId: '', firestoreDatabaseId: '(default)' };
 }
 
-const firebaseApiKey = loadFirebaseApiKey();
+const {
+  apiKey: firebaseApiKey,
+  projectId: firebaseProjectId,
+  firestoreDatabaseId,
+} = loadFirebaseConfig();
 const SESSION_SECRET =
   process.env.SESSION_SECRET?.trim() ||
   crypto
@@ -259,6 +278,7 @@ interface UserBillingRecord {
   uid: string;
   email: string;
   displayName: string;
+  searchesUsed: number;
   linksUsed: number;
   basicUnlocked: boolean;
   advancedUnlocked: boolean;
@@ -339,6 +359,7 @@ function getOrCreateBilling(uid: string, email = '', displayName = 'Usuário'): 
     uid,
     email: email.toLowerCase(),
     displayName,
+    searchesUsed: 0,
     linksUsed: 0,
     basicUnlocked: false,
     advancedUnlocked: false,
@@ -348,6 +369,65 @@ function getOrCreateBilling(uid: string, email = '', displayName = 'Usuário'): 
   };
   userBillingByUid.set(uid, created);
   return created;
+}
+
+async function syncFirestoreBillingIfGoogle(
+  req: Request,
+  user: AuthenticatedUser,
+  billing: UserBillingRecord
+): Promise<void> {
+  if (user.provider !== 'google' || !firebaseProjectId || !firestoreDatabaseId) return;
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return;
+  const idToken = authHeader.slice(7).trim();
+  if (!idToken) return;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2000);
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      firebaseProjectId
+    )}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents/users/${encodeURIComponent(user.uid)}`;
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${idToken}` },
+      signal: controller.signal,
+    });
+    if (!resp.ok) return;
+    const docData = (await resp.json()) as {
+      fields?: {
+        basicUnlocked?: { booleanValue?: boolean };
+        advancedUnlocked?: { booleanValue?: boolean };
+        subscriptionStatus?: { stringValue?: string };
+        planExpiresAt?: { stringValue?: string | null };
+      };
+    };
+    const fields = docData.fields;
+    if (!fields) return;
+
+    const fsBasic = fields.basicUnlocked?.booleanValue === true;
+    const fsAdvanced = fields.advancedUnlocked?.booleanValue === true;
+    const fsStatus = fields.subscriptionStatus?.stringValue;
+    const fsExpires = fields.planExpiresAt?.stringValue ?? null;
+
+    if (fsBasic || fsAdvanced) {
+      billing.basicUnlocked = billing.basicUnlocked || fsBasic;
+      billing.advancedUnlocked = billing.advancedUnlocked || fsAdvanced;
+      if (
+        fsStatus === 'active_basic' ||
+        fsStatus === 'active_advanced' ||
+        fsStatus === 'active_all'
+      ) {
+        billing.subscriptionStatus = fsStatus;
+      }
+      if (fsExpires) {
+        billing.planExpiresAt = fsExpires;
+      }
+    }
+  } catch {
+    // Ignore transient Firestore REST lookup errors
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function isPlanActiveAndNotExpired(billing: UserBillingRecord, tier: 'basic' | 'advanced'): boolean {
@@ -369,6 +449,31 @@ function isAdvancedAuthorizedForUser(req: Request, user: AuthenticatedUser, bill
   if (user.role === 'admin') return true;
   if (isPlanActiveAndNotExpired(billing, 'advanced')) return true;
   return hasValidAdvancedHeaderToken(req, user);
+}
+
+function hasActivePaidSearchAccess(req: Request, user: AuthenticatedUser, billing: UserBillingRecord): boolean {
+  if (user.role === 'admin') return true;
+  if (isPlanActiveAndNotExpired(billing, 'basic')) return true;
+  if (isPlanActiveAndNotExpired(billing, 'advanced')) return true;
+  return hasValidAdvancedHeaderToken(req, user);
+}
+
+async function canUseSearchForUser(
+  req: Request,
+  user: AuthenticatedUser
+): Promise<{
+  allowed: boolean;
+  billing: UserBillingRecord;
+}> {
+  const billing = getOrCreateBilling(user.uid, user.email, user.displayName);
+  await syncFirestoreBillingIfGoogle(req, user, billing);
+  if (hasActivePaidSearchAccess(req, user, billing)) {
+    return { allowed: true, billing };
+  }
+  if (billing.searchesUsed < FREE_SEARCH_LIMIT) {
+    return { allowed: true, billing };
+  }
+  return { allowed: false, billing };
 }
 
 function canGenerateLinkForUser(
@@ -398,6 +503,8 @@ function buildBillingPayload(req: Request, user: AuthenticatedUser, billing: Use
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   return {
+    searchesUsed: billing.searchesUsed,
+    freeSearchLimit: FREE_SEARCH_LIMIT,
     linksUsed: billing.linksUsed,
     freeLimit: FREE_LINK_LIMIT,
     unlimited: user.role === 'admin',
@@ -413,10 +520,25 @@ function buildBillingPayload(req: Request, user: AuthenticatedUser, billing: Use
   };
 }
 
+function buildSearchPaymentRequiredBody(searchesUsed: number) {
+  return {
+    error: `Cota gratuita de ${FREE_SEARCH_LIMIT} pesquisas atingida (${searchesUsed}/${FREE_SEARCH_LIMIT}). Para continuar pesquisando, compre o acesso (R$ ${MONTHLY_PLAN_BRL},00/mês via PIX CPF ${ADMIN_PIX_CPF} · ${ADMIN_RECIPIENT_NAME}) e entre em contato com o Administrador para liberar via Painel do Administrador.`,
+    paymentRequired: true,
+    quotaType: 'search',
+    searchesUsed,
+    freeSearchLimit: FREE_SEARCH_LIMIT,
+    monthlyPriceBrl: MONTHLY_PLAN_BRL,
+    recipientName: ADMIN_RECIPIENT_NAME,
+    pixCpf: ADMIN_PIX_CPF,
+    adminWhatsApp: ADMIN_WHATSAPP_NUMBER,
+  };
+}
+
 function buildPaymentRequiredBody(linksUsed: number) {
   return {
     error: `Limite de ${FREE_LINK_LIMIT} links gratuitos atingido. Efetue o pagamento de R$ ${MONTHLY_PLAN_BRL},00/mês via PIX (CPF ${ADMIN_PIX_CPF} · ${ADMIN_RECIPIENT_NAME}) para liberar pelo Painel Master.`,
     paymentRequired: true,
+    quotaType: 'link',
     linksUsed,
     freeLimit: FREE_LINK_LIMIT,
     monthlyPriceBrl: MONTHLY_PLAN_BRL,
@@ -1270,21 +1392,47 @@ export function createApp() {
     });
   });
 
-  // Public Chat on Main Screen
-  app.post('/api/public-chat', async (req, res) => {
-    const ip = getClientIp(req);
-    const now = Date.now();
-    const bucket = publicRateLimit.get(ip);
-    if (!bucket || now > bucket.resetAt) {
-      publicRateLimit.set(ip, { count: 1, resetAt: now + 10 * 60 * 1000 });
-    } else if (bucket.count >= 40) {
-      res.status(429).json({ error: 'Muitas mensagens em sequência. Faça login em Acessar IA ou aguarde.' });
+  // Require registration/login before ANY AI search on the platform
+  app.post('/api/public-chat', async (req: AuthedRequest, res) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({
+        error: 'Cadastro obrigatório: faça seu cadastro ou login para realizar qualquer pesquisa na plataforma Blubeck.',
+        authRequired: true,
+      });
       return;
+    }
+
+    const token = authHeader.slice(7).trim();
+    const session = verifySessionToken(token);
+    let authedUser: AuthenticatedUser | null = null;
+    if (session && typeof session.uid === 'string' && typeof session.email === 'string') {
+      authedUser = {
+        uid: session.uid,
+        email: session.email,
+        displayName: typeof session.displayName === 'string' ? session.displayName : 'Usuário',
+        role: session.role === 'admin' ? 'admin' : 'user',
+        provider: session.provider === 'admin_passcode' ? 'admin_passcode' : 'email',
+      };
     } else {
-      bucket.count += 1;
+      authedUser = await verifyFirebaseIdToken(token);
+    }
+
+    if (!authedUser) {
+      res.status(401).json({
+        error: 'Cadastro obrigatório: faça seu cadastro ou entre na sua conta para pesquisar.',
+        authRequired: true,
+      });
+      return;
     }
 
     try {
+      const searchQuota = await canUseSearchForUser(req, authedUser);
+      if (!searchQuota.allowed) {
+        res.status(402).json(buildSearchPaymentRequiredBody(searchQuota.billing.searchesUsed));
+        return;
+      }
+
       const { messages, actionMode, linkKind, attachment } = req.body ?? {};
       if (!Array.isArray(messages) || messages.length === 0 || messages.length > 20) {
         res.status(400).json({ error: 'Histórico de mensagens inválido.' });
@@ -1317,26 +1465,28 @@ export function createApp() {
       }
 
       if (actionMode === 'generate_link') {
-        const ipLinks = publicIpLinksUsed.get(ip) || 0;
-        if (ipLinks >= FREE_LINK_LIMIT) {
-          res.status(402).json(buildPaymentRequiredBody(ipLinks));
+        const linkQuota = canGenerateLinkForUser(req, authedUser, 'basic');
+        if (!linkQuota.allowed) {
+          res.status(402).json(buildPaymentRequiredBody(linkQuota.billing.linksUsed));
           return;
         }
       }
 
       const result = await executeAiWorkflow({
-        ownerId: `public_${ip}`,
+        ownerId: authedUser.uid,
         messages: cleanMessages,
         actionMode,
         linkKind,
         attachment: validAttachment,
       });
 
+      searchQuota.billing.searchesUsed += 1;
       if (actionMode === 'generate_link' && result.generatedLink) {
-        publicIpLinksUsed.set(ip, (publicIpLinksUsed.get(ip) || 0) + 1);
+        searchQuota.billing.linksUsed += 1;
       }
+      searchQuota.billing.updatedAt = new Date().toISOString();
 
-      res.json(result);
+      res.json({ ...result, billing: buildBillingPayload(req, authedUser, searchQuota.billing) });
     } catch (err) {
       const mapped = mapGeminiError(err);
       res.status(mapped.status).json({ error: mapped.message });
@@ -1427,6 +1577,7 @@ export function createApp() {
       updatedAt: now,
     };
     localUsersByEmail.set(normEmail, record);
+    getOrCreateBilling(record.uid, record.email, record.displayName);
 
     const adminWhatsAppUrl = buildWhatsAppAdminUrl(record.displayName, record.email, wantsAdminPassword);
     const { passwordHash: _ignored, ...safeProfile } = record;
@@ -1495,6 +1646,7 @@ export function createApp() {
     record.lastIp = getClientIp(req);
     record.lastRegion = getGeoRegionFromHeaders(req);
     record.updatedAt = new Date().toISOString();
+    getOrCreateBilling(record.uid, record.email, record.displayName);
 
     const token = createSessionToken({
       uid: record.uid,
@@ -1596,7 +1748,12 @@ export function createApp() {
     });
   });
 
-  app.post('/api/diagnostics/phone-prefix', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/diagnostics/phone-prefix', requireAuth, async (req: AuthedRequest, res) => {
+    const searchQuota = await canUseSearchForUser(req, req.authUser!);
+    if (!searchQuota.allowed) {
+      res.status(402).json(buildSearchPaymentRequiredBody(searchQuota.billing.searchesUsed));
+      return;
+    }
     const { phoneNumber } = req.body ?? {};
     if (typeof phoneNumber !== 'string' || phoneNumber.trim().length < 8 || phoneNumber.length > 32) {
       res.status(400).json({ error: 'Informe um número de telefone válido para análise de prefixo público (DDI/DDD).' });
@@ -1607,10 +1764,12 @@ export function createApp() {
       res.status(400).json({ error: result.error });
       return;
     }
-    res.json(result);
+    searchQuota.billing.searchesUsed += 1;
+    searchQuota.billing.updatedAt = new Date().toISOString();
+    res.json({ ...result, billing: buildBillingPayload(req, req.authUser!, searchQuota.billing) });
   });
 
-  // 4. Authenticated Blubeck AI Chat
+  // 4. Authenticated Blubeck AI Chat (10-search free quota enforced)
   app.post('/api/chat', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const { messages, model, actionMode, linkKind, modeTier, systemFocus, attachment } = req.body ?? {};
@@ -1620,12 +1779,19 @@ export function createApp() {
       }
 
       const resolvedTier: 'basic' | 'advanced' = modeTier === 'basic' ? 'basic' : 'advanced';
-      const billing = getOrCreateBilling(req.authUser!.uid, req.authUser!.email, req.authUser!.displayName);
+      const searchQuota = await canUseSearchForUser(req, req.authUser!);
+      const billing = searchQuota.billing;
+
       if (resolvedTier === 'advanced' && !isAdvancedAuthorizedForUser(req, req.authUser!, billing)) {
         res.status(403).json({
           error: 'Modo Avançado bloqueado. Informe a senha liberada pelo Administrador no Painel para acessar os 70% avançados.',
           advancedLocked: true,
         });
+        return;
+      }
+
+      if (!searchQuota.allowed) {
+        res.status(402).json(buildSearchPaymentRequiredBody(billing.searchesUsed));
         return;
       }
 
@@ -1672,14 +1838,13 @@ export function createApp() {
         attachment: validAttachment,
       });
 
+      billing.searchesUsed += 1;
       if (actionMode === 'generate_link' && result.generatedLink) {
         billing.linksUsed += 1;
-        billing.updatedAt = new Date().toISOString();
-        res.json({ ...result, billing: buildBillingPayload(req, req.authUser!, billing) });
-        return;
       }
+      billing.updatedAt = new Date().toISOString();
 
-      res.json(result);
+      res.json({ ...result, billing: buildBillingPayload(req, req.authUser!, billing) });
     } catch (err) {
       const mapped = mapGeminiError(err);
       res.status(mapped.status).json({ error: mapped.message });
@@ -1688,6 +1853,12 @@ export function createApp() {
 
   app.post('/api/psychology/recommend', requireAuth, async (req: AuthedRequest, res) => {
     try {
+      const searchQuota = await canUseSearchForUser(req, req.authUser!);
+      if (!searchQuota.allowed) {
+        res.status(402).json(buildSearchPaymentRequiredBody(searchQuota.billing.searchesUsed));
+        return;
+      }
+
       const { clientNeed } = req.body ?? {};
       if (typeof clientNeed !== 'string' || clientNeed.trim().length < 3 || clientNeed.length > 1000) {
         res.status(400).json({ error: 'Descreva o objetivo ou necessidade do cliente (mínimo 3 caracteres).' });
@@ -1722,8 +1893,10 @@ export function createApp() {
         },
       });
 
+      searchQuota.billing.searchesUsed += 1;
+      searchQuota.billing.updatedAt = new Date().toISOString();
       const parsed = JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
-      res.json(parsed);
+      res.json({ ...parsed, billing: buildBillingPayload(req, req.authUser!, searchQuota.billing) });
     } catch (err) {
       const mapped = mapGeminiError(err);
       res.status(mapped.status).json({ error: mapped.message });
@@ -1764,6 +1937,12 @@ export function createApp() {
 
   app.post('/api/diagnostics/explain', requireAuth, async (req: AuthedRequest, res) => {
     try {
+      const searchQuota = await canUseSearchForUser(req, req.authUser!);
+      if (!searchQuota.allowed) {
+        res.status(402).json(buildSearchPaymentRequiredBody(searchQuota.billing.searchesUsed));
+        return;
+      }
+
       const { moduleTitle, moduleCategory, commandInput } = req.body ?? {};
       if (typeof moduleTitle !== 'string' || moduleTitle.trim().length < 2 || moduleTitle.length > 240) {
         res.status(400).json({ error: 'Selecione um módulo ou comando válido para explicação.' });
@@ -1780,7 +1959,12 @@ Categoria: ${typeof moduleCategory === 'string' ? moduleCategory : 'Diagnóstico
 Entrada: ${typeof commandInput === 'string' ? commandInput : 'N/A'}`,
       });
 
-      res.json({ explanation: response.text ?? '' });
+      searchQuota.billing.searchesUsed += 1;
+      searchQuota.billing.updatedAt = new Date().toISOString();
+      res.json({
+        explanation: response.text ?? '',
+        billing: buildBillingPayload(req, req.authUser!, searchQuota.billing),
+      });
     } catch (err) {
       const mapped = mapGeminiError(err);
       res.status(mapped.status).json({ error: mapped.message });
@@ -1797,12 +1981,18 @@ Entrada: ${typeof commandInput === 'string' ? commandInput : 'N/A'}`,
       }
 
       const resolvedTier: 'basic' | 'advanced' = modeTier === 'basic' ? 'basic' : 'advanced';
-      const billingCheck = getOrCreateBilling(req.authUser!.uid, req.authUser!.email, req.authUser!.displayName);
+      const searchQuota = await canUseSearchForUser(req, req.authUser!);
+      const billingCheck = searchQuota.billing;
       if (resolvedTier === 'advanced' && !isAdvancedAuthorizedForUser(req, req.authUser!, billingCheck)) {
         res.status(403).json({
           error: 'Modo Avançado bloqueado. Informe a senha liberada pelo Administrador no Painel.',
           advancedLocked: true,
         });
+        return;
+      }
+
+      if (!searchQuota.allowed) {
+        res.status(402).json(buildSearchPaymentRequiredBody(billingCheck.searchesUsed));
         return;
       }
 
@@ -1997,6 +2187,7 @@ Entrada: ${typeof commandInput === 'string' ? commandInput : 'N/A'}`,
       siteManagementRecordsBySlug.set(slug, initialMgmtRecords);
       siteMembersBySlug.set(slug, membersMap);
 
+      quota.billing.searchesUsed += 1;
       quota.billing.linksUsed += 1;
       quota.billing.updatedAt = new Date().toISOString();
 
@@ -2731,9 +2922,10 @@ Interprete o pedido e devolva JSON com:
     }
   });
 
-  // Billing, 3-Link Quota & R$100/mo PIX Payment Unlock Requests
-  app.get('/api/billing/status', requireAuth, (req: AuthedRequest, res) => {
+  // Billing, 10-Search / 3-Link Quota & R$100/mo PIX Payment Unlock Requests
+  app.get('/api/billing/status', requireAuth, async (req: AuthedRequest, res) => {
     const billing = getOrCreateBilling(req.authUser!.uid, req.authUser!.email, req.authUser!.displayName);
+    await syncFirestoreBillingIfGoogle(req, req.authUser!, billing);
     res.json(buildBillingPayload(req, req.authUser!, billing));
   });
 
@@ -3233,6 +3425,7 @@ Interprete o pedido e devolva JSON com:
       const b = userBillingByUid.get(safe.uid);
       return {
         ...safe,
+        searchesUsed: b?.searchesUsed ?? 0,
         linksUsed: b?.linksUsed ?? 0,
         basicUnlocked: b?.basicUnlocked ?? false,
         advancedUnlocked: b?.advancedUnlocked ?? false,
@@ -3267,6 +3460,14 @@ Interprete o pedido e devolva JSON com:
       typeof targetName === 'string' ? targetName : 'Usuário'
     );
     const now = new Date().toISOString();
+
+    if (action === 'reset_quota') {
+      billing.searchesUsed = 0;
+      billing.linksUsed = 0;
+      billing.updatedAt = now;
+      res.json({ ok: true, billing });
+      return;
+    }
 
     if (action === 'reject') {
       if (typeof requestId === 'string' && paymentRequestsById.has(requestId)) {

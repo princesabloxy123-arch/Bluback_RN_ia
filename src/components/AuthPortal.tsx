@@ -42,6 +42,7 @@ import {
 import { BrandMark } from './BrandMark';
 import { GeneratedLinkCard, PhotoEditCard, VectorArtCard, VideoEditCard } from './ChatMediaCard';
 import { BrainProcessingStage, NeuralBrainCanvas } from './NeuralBrainCanvas';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthPortalProps {
   onAuthenticated: (user: AuthUser) => void;
@@ -94,7 +95,7 @@ const INITIAL_WELCOME: PublicChatMessage = {
   id: 'welcome-public',
   role: 'assistant',
   content:
-    'Olá! Sou a inteligência Blubeck. Aqui no Modo Básico você pode conversar sobre qualquer tema, enviar fotos e vídeos para análise ou edição, criar artes visuais, escrever textos completos e gerar links para abrir em nova aba. Clique em "Acessar IA" para entrar no Modo Avançado com banco de IAs especializadas e mais de 10.500 opções de psicologia e terapia.',
+    'Olá! Sou a inteligência Blubeck. Para fazer qualquer pesquisa, enviar fotos/vídeos, criar artes ou gerar links, é obrigatório fazer seu cadastro ou login primeiro. Após cadastrar-se você ganha 10 pesquisas gratuitas; depois de exceder a cota, basta comprar o acesso e entrar em contato com o Administrador para liberar via Painel do Administrador.',
 };
 
 const QUICK_PROMPTS: Array<{ label: string; prompt: string; mode: ActionMode; linkKind?: LinkKind }> = [
@@ -156,6 +157,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ onAuthenticated }) => {
   const [publicSending, setPublicSending] = useState(false);
   const [publicError, setPublicError] = useState('');
   const [advancedHint, setAdvancedHint] = useState(false);
+  const [accessNotice, setAccessNotice] = useState('');
   const [showMgmtBar, setShowMgmtBar] = useState(true);
   const [mgmtSearch, setMgmtSearch] = useState('');
   const [mgmtSector, setMgmtSector] = useState('Todos');
@@ -306,122 +308,13 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ onAuthenticated }) => {
     overrideMode?: ActionMode,
     overrideLinkKind?: LinkKind
   ) => {
-    const modeToUse = overrideMode ?? actionMode;
-    const effectiveLinkKind = overrideLinkKind ?? linkKind;
-    const rawText = (overrideText ?? publicInput).trim();
-    const editIntentInChat =
-      modeToUse === 'chat' &&
-      /(texto|escrev|desenh|por cima|em cima|sobre|legenda|t[íi]tulo|marca d.?[áa]gua|edit|efeito|filtro|corte|cortar|velocidade|slow|reels|9:16|16:9|1:1|gerar.*(imagem|foto|v[íi]deo|arquivo)|baixar|download|novo arquivo|moldura)/i.test(
-        rawText
-      );
-
-    let effectiveAttachment = attachment;
-    if (!effectiveAttachment) {
-      if (modeToUse === 'photo_edit') {
-        effectiveAttachment = findLatestPublicAttachment('image');
-      } else if (modeToUse === 'video_edit') {
-        effectiveAttachment = findLatestPublicAttachment('video');
-      } else if (editIntentInChat) {
-        effectiveAttachment = findLatestPublicAttachment();
-      }
-    }
-
-    const effectiveText =
-      rawText ||
-      (effectiveAttachment
-        ? modeToUse === 'photo_edit'
-          ? 'Aplique melhorias visuais equilibradas nesta foto.'
-          : modeToUse === 'video_edit'
-            ? 'Edite este vídeo com cortes, ritmo dinâmico e color grading equilibrado.'
-            : effectiveAttachment.kind === 'image'
-              ? 'Analise esta foto em detalhes.'
-              : 'Analise este vídeo em detalhes.'
-        : '');
-
-    if (!effectiveText || publicSending) return;
-    if (modeToUse === 'photo_edit' && (!effectiveAttachment || effectiveAttachment.kind !== 'image')) {
-      setPublicError('Para usar "Editar Foto", anexe uma imagem primeiro clicando no ícone de foto.');
-      return;
-    }
-    if (modeToUse === 'video_edit' && (!effectiveAttachment || effectiveAttachment.kind !== 'video')) {
-      setPublicError('Para usar "Editar Vídeo", anexe um vídeo primeiro clicando no ícone de foto/vídeo.');
-      return;
-    }
-
-    setPublicError('');
-    if (!overrideText) setPublicInput('');
-    const currentAttachment = effectiveAttachment;
-    const hadNewAttachment = Boolean(attachment);
-    if (attachment) setAttachment(null);
-    setPublicSending(true);
-    setBrainBoost(true);
-
-    const userMsg: PublicChatMessage = {
-      id: `pub_u_${Date.now()}`,
-      role: 'user',
-      content: effectiveText,
-      attachmentPreview:
-        hadNewAttachment && currentAttachment
-          ? {
-              kind: currentAttachment.kind,
-              name: currentAttachment.name,
-              dataUrl: currentAttachment.dataUrl,
-            }
-          : undefined,
-    };
-
-    const nextHistory = [...publicMessages, userMsg];
-    setPublicMessages(nextHistory);
-
-    try {
-      const res = await fetch('/api/public-chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          messages: nextHistory.slice(-12).map((m) => ({ role: m.role, content: m.content })),
-          actionMode: modeToUse,
-          linkKind: effectiveLinkKind,
-          attachment: currentAttachment
-            ? { mimeType: currentAttachment.mimeType, data: currentAttachment.data }
-            : undefined,
-        }),
-      });
-      const data = await safeParseJson<{
-        text?: string;
-        artSpec?: VectorArtSpec;
-        photoEditSpec?: PhotoEditSpec;
-        videoEditSpec?: VideoEditSpec;
-        generatedLink?: GeneratedLinkInfo;
-      }>(res);
-      if (!res.ok) {
-        setPublicError(data.error || 'Não foi possível consultar a IA Blubeck.');
-        return;
-      }
-
-      setPublicMessages((prev) => [
-        ...prev,
-        {
-          id: `pub_a_${Date.now()}`,
-          role: 'assistant',
-          content: (data.text || '').trim() || 'Pronto!',
-          artSpec: data.artSpec,
-          photoEdit:
-            data.photoEditSpec && currentAttachment?.kind === 'image'
-              ? { sourceDataUrl: currentAttachment.dataUrl, spec: data.photoEditSpec }
-              : undefined,
-          videoEdit:
-            data.videoEditSpec && currentAttachment?.kind === 'video'
-              ? { sourceDataUrl: currentAttachment.dataUrl, spec: data.videoEditSpec }
-              : undefined,
-          generatedLink: data.generatedLink,
-        },
-      ]);
-    } catch {
-      setPublicError('Erro de conexão com o servidor Blubeck.');
-    } finally {
-      setPublicSending(false);
-      setBrainBoost(false);
-    }
+    void overrideText;
+    void overrideMode;
+    void overrideLinkKind;
+    openAccessScreen(
+      false,
+      'Cadastro obrigatório: crie sua conta ou faça login para realizar qualquer pesquisa na Blubeck (10 pesquisas gratuitas após o cadastro).'
+    );
   };
 
   const handlePublicChatSubmit = (e: React.FormEvent) => {
@@ -429,8 +322,9 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ onAuthenticated }) => {
     void sendPublicPrompt();
   };
 
-  const openAccessScreen = (fromAdvancedToggle = false) => {
+  const openAccessScreen = (fromAdvancedToggle = false, noticeMessage = '') => {
     setAdvancedHint(fromAdvancedToggle);
+    setAccessNotice(noticeMessage);
     setActiveScreen('access');
   };
 
@@ -778,13 +672,14 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ onAuthenticated }) => {
           </nav>
 
           <div className="flex items-center gap-3 shrink-0">
+            <PWAInstallButton />
             {activeScreen === 'main' ? (
               <button
                 type="button"
                 onClick={() => openAccessScreen(false)}
                 className="px-4 py-2 text-xs font-semibold rounded-lg bg-cyan-500 text-slate-950 hover:bg-cyan-400 transition-colors whitespace-nowrap shrink-0"
               >
-                Acessar IA
+                Cadastrar / Entrar
               </button>
             ) : (
               <button
@@ -982,6 +877,37 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ onAuthenticated }) => {
                 />
               )}
               <div ref={publicChatEndRef} />
+            </div>
+
+            <div className="mx-5 mb-2 p-3 rounded-lg bg-amber-950/35 border border-amber-500/40 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs text-amber-100">
+                <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>
+                  Cadastro obrigatório para pesquisar · Após cadastrar-se você ganha{' '}
+                  <strong>10 pesquisas grátis</strong>. Ao exceder a cota, compre o acesso e solicite liberação ao Administrador.
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    openAccessScreen(
+                      false,
+                      'Crie sua conta ou faça login abaixo para liberar suas 10 pesquisas gratuitas na Blubeck.'
+                    )
+                  }
+                  className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-cyan-500 text-slate-950 hover:bg-cyan-400 whitespace-nowrap"
+                >
+                  Fazer Cadastro
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openAccessScreen(false)}
+                  className="px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-800 text-slate-100 hover:bg-slate-700 whitespace-nowrap"
+                >
+                  Entrar
+                </button>
+              </div>
             </div>
 
             {publicError && (
@@ -1258,7 +1184,12 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ onAuthenticated }) => {
 
                 <button
                   type="button"
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={() =>
+                    openAccessScreen(
+                      false,
+                      'Cadastro obrigatório: crie sua conta ou faça login para enviar fotos/vídeos e pesquisar com a IA Blubeck.'
+                    )
+                  }
                   title="Enviar Foto ou Anexar Vídeo"
                   className="px-3 py-2.5 rounded-lg bg-[#0E131D] border border-slate-700 text-slate-200 hover:border-cyan-500 hover:text-white transition-colors inline-flex items-center gap-1.5 text-xs shrink-0"
                 >
@@ -1310,15 +1241,22 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ onAuthenticated }) => {
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
               <h1 className="font-display text-2xl font-bold text-white">
-                Acessar IA Blubeck · Login & Cadastro
+                Cadastro & Login Obrigatório · Blubeck IA
               </h1>
               <p className="text-sm text-slate-400 mt-1">
                 {advancedHint
-                  ? 'Entre com sua conta ou faça o cadastro para liberar o Modo Avançado: Banco de IAs, 10.500+ opções psicológicas, criação de sites e painel administrativo.'
-                  : 'Autentique-se para acessar o Modo Avançado completo da plataforma Blubeck.'}
+                  ? 'Entre com sua conta ou faça o cadastro para ganhar 10 pesquisas gratuitas e acessar o Banco de IAs, 10.500+ opções psicológicas e construtor de painéis.'
+                  : 'Faça seu cadastro ou entre para começar com 10 pesquisas gratuitas. Após exceder a cota de 10 pesquisas, compre o acesso e contate o Administrador para liberar no Painel.'}
               </p>
             </div>
           </div>
+
+          {accessNotice && (
+            <div className="p-3.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-xs text-amber-100 flex items-center gap-2.5">
+              <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>{accessNotice}</span>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
             {/* Login Box */}
@@ -1555,7 +1493,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ onAuthenticated }) => {
               <div>
                 <h2 className="font-display text-lg font-semibold text-white">Cadastro de Usuário</h2>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  O cadastro aparece no painel do administrador com notificação para o WhatsApp (96) 98115-3517.
+                  Ganhe 10 pesquisas grátis após o cadastro. Seu registro aparece no Painel do Administrador com notificação WhatsApp (96) 98115-3517.
                 </p>
               </div>
 

@@ -30,6 +30,8 @@ export interface UserProfileRecord {
   tastingStartedAt?: string | null;
   tastingExpiresAt?: string | null;
   tastingActive?: boolean;
+  lastLoginAt?: string;
+  sitesCount?: number;
   createdAt: string;
   updatedAt: string;
 }

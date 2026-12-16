@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { collection, doc, onSnapshot, orderBy, query, serverTimestamp, updateDoc } from 'firebase/firestore';
+import { collection, deleteField, doc, onSnapshot, orderBy, query, serverTimestamp, updateDoc } from 'firebase/firestore';
 import {
   Activity,
   Check,
@@ -82,6 +82,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
     whatsappUrl: string;
   } | null>(null);
   const [copiedAdvPass, setCopiedAdvPass] = useState(false);
+
+  const [fullUnlockBundle, setFullUnlockBundle] = useState<{
+    displayName: string;
+    email: string;
+    loginPassword: string;
+    advancedPassword: string;
+    whatsappShareUrl: string;
+    mailtoUrl: string;
+    fullMessage: string;
+  } | null>(null);
+  const [copiedFullBundle, setCopiedFullBundle] = useState(false);
 
   const [aiAlerts, setAiAlerts] = useState('');
   const [aiAlertsAt, setAiAlertsAt] = useState('');
@@ -261,7 +272,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
           planExpiresAt: srv.planExpiresAt ?? u.planExpiresAt ?? null,
         };
       })
-      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      .sort((a, b) =>
+        (b.lastLoginAt || b.updatedAt || b.createdAt || '').localeCompare(
+          a.lastLoginAt || a.updatedAt || a.createdAt || ''
+        )
+      );
   }, [firestoreUsers, serverUsers, serverBillingByUid]);
 
   const allPaymentRequests = useMemo(() => {
@@ -310,6 +325,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
           Authorization: `Bearer ${adminToken}`,
         },
         body: JSON.stringify({
+          targetUid: target.uid,
           email: target.email,
           displayName: target.displayName,
         }),
@@ -423,7 +439,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
               basicUnlocked,
               advancedUnlocked,
               subscriptionStatus,
-              planExpiresAt,
+              planExpiresAt: planExpiresAt ?? deleteField(),
               updatedAt: serverTimestamp(),
             });
           } catch (fsErr) {
@@ -451,6 +467,132 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
       await fetchServerUsers(adminToken);
     } catch {
       setActionError('Erro de conexão ao atualizar acesso do usuário.');
+    } finally {
+      setUpdatingAccessUid(null);
+    }
+  };
+
+  const handleUnlock100AndGeneratePassword = async (
+    target: { uid: string; email: string; displayName: string },
+    requestId?: string
+  ) => {
+    if (!adminToken || updatingAccessUid) return;
+    setUpdatingAccessUid(target.uid);
+    setActionError('');
+    try {
+      const accessRes = await fetch('/api/admin/set-user-access', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          targetUid: target.uid,
+          targetEmail: target.email,
+          targetName: target.displayName,
+          accessTier: 'both',
+          requestId,
+          action: 'approve',
+        }),
+      });
+      if (!accessRes.ok) {
+        const errData = await safeParseJson(accessRes);
+        setActionError(errData.error || 'Não foi possível liberar o acesso 100%.');
+        return;
+      }
+
+      if (user.provider === 'google' && user.role === 'admin') {
+        const hasFsUser = firestoreUsers.some((u) => u.uid === target.uid);
+        if (hasFsUser) {
+          const planExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+          try {
+            await updateDoc(doc(db, 'users', target.uid), {
+              basicUnlocked: true,
+              advancedUnlocked: true,
+              subscriptionStatus: 'active_all',
+              planExpiresAt,
+              updatedAt: serverTimestamp(),
+            });
+          } catch (fsErr) {
+            handleFirestoreError(fsErr, OperationType.UPDATE, `users/${target.uid}`);
+          }
+        }
+        if (requestId && firestoreRequests.some((r) => r.requestId === requestId)) {
+          try {
+            await updateDoc(doc(db, 'paymentRequests', requestId), {
+              status: 'approved',
+              reviewedBy: user.email,
+              updatedAt: serverTimestamp(),
+            });
+          } catch (fsErr) {
+            handleFirestoreError(fsErr, OperationType.UPDATE, `paymentRequests/${requestId}`);
+          }
+        }
+      }
+
+      const [passRes, advRes] = await Promise.all([
+        target.email && target.email.includes('@')
+          ? fetch('/api/admin/generate-password', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${adminToken}`,
+              },
+              body: JSON.stringify({
+                targetUid: target.uid,
+                email: target.email,
+                displayName: target.displayName,
+              }),
+            })
+          : Promise.resolve(null),
+        fetch('/api/admin/generate-advanced-password', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({
+            targetName: target.displayName || 'Cliente',
+            targetEmail: target.email || '',
+          }),
+        }),
+      ]);
+
+      const passData = passRes ? await safeParseJson<GeneratedCredentialResult>(passRes) : null;
+      const advData = await safeParseJson<{ advancedPassword?: string }>(advRes);
+
+      const loginPassword = passData?.generatedPassword || 'Login direto via Google';
+      const advancedPassword = advData?.advancedPassword || '';
+      const fullMessage = [
+        `Olá ${target.displayName || 'Cliente'}, pagamento PIX confirmado (CPF 330.048.558.44 · Raimundo Netto)!`,
+        '',
+        'Seu acesso na plataforma Blubeck Neural AI foi LIBERADO 100% (Uso completo + Modo Básico e Avançado + Download e abertura de links dos seus projetos).',
+        '',
+        `E-mail de acesso: ${target.email}`,
+        `Senha de Login: ${loginPassword}`,
+        ...(advancedPassword ? [`Senha do Modo Avançado: ${advancedPassword}`] : []),
+        '',
+        'Seus links e downloads de projetos já estão liberados para baixar e abrir em nova aba.',
+        'Suporte Admin WhatsApp: (96) 98115-3517',
+      ].join('\n');
+
+      setFullUnlockBundle({
+        displayName: target.displayName || 'Cliente',
+        email: target.email,
+        loginPassword,
+        advancedPassword,
+        whatsappShareUrl: `https://wa.me/?text=${encodeURIComponent(fullMessage)}`,
+        mailtoUrl: target.email
+          ? `mailto:${encodeURIComponent(target.email)}?subject=${encodeURIComponent(
+              'Acesso 100% Liberado · Senha e Download de Projetos Blubeck'
+            )}&body=${encodeURIComponent(fullMessage)}`
+          : '',
+        fullMessage,
+      });
+      setCopiedFullBundle(false);
+      await fetchServerUsers(adminToken);
+    } catch {
+      setActionError('Erro de conexão ao liberar acesso 100% e gerar senha.');
     } finally {
       setUpdatingAccessUid(null);
     }
@@ -670,9 +812,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
           <div className="text-xs text-slate-500 mt-1">Sincronizado com Firestore</div>
         </div>
         <div className="bg-[#0E131D] border border-slate-800/90 rounded-xl p-4">
-          <div className="text-xs text-slate-400">Cadastros E-mail</div>
-          <div className="text-2xl font-mono font-semibold text-blue-400 mt-1">{emailCount}</div>
-          <div className="text-xs text-slate-500 mt-1">Prontos para envio de senha</div>
+          <div className="text-xs text-slate-400">100% Liberados (Uso + Links)</div>
+          <div className="text-2xl font-mono font-semibold text-emerald-400 mt-1">
+            {allUsers.filter((u) => u.basicUnlocked && u.advancedUnlocked).length}
+          </div>
+          <div className="text-xs text-slate-500 mt-1">
+            Google: {googleCount} · E-mail: {emailCount}
+          </div>
         </div>
       </div>
 
@@ -680,10 +826,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
       <div className="bg-[#0E131D] border border-slate-800/90 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1">
           <h3 className="font-display text-base font-semibold text-white">
-            Notificações WhatsApp · +55 (96) 98115-3517
+            Painel Master · PIX CPF 330.048.558.44 · WhatsApp +55 (96) 98115-3517
           </h3>
           <p className="text-xs text-slate-400">
-            Cada novo cadastro fica listado abaixo para você gerar a senha e enviar diretamente para o e-mail cadastrado.
+            Todas as pessoas que fizerem login ou cadastro (Google ou E-mail) aparecem abaixo. Após conferir o comprovante no WhatsApp, clique em <strong className="text-emerald-300">&quot;Liberar 100% + Senha&quot;</strong> para gerar a senha e liberar uso 100% e download dos links/projetos.
           </p>
         </div>
 
@@ -697,6 +843,65 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
           <ExternalLink className="w-3.5 h-3.5" />
         </a>
       </div>
+
+      {fullUnlockBundle && (
+        <div className="bg-emerald-950/35 border border-emerald-500/45 rounded-xl p-5 space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h4 className="font-display text-sm font-semibold text-emerald-200">
+                Acesso 100% + Download de Projetos Liberado para {fullUnlockBundle.displayName} ({fullUnlockBundle.email})
+              </h4>
+              <p className="text-xs text-slate-300 mt-0.5">
+                Plano Básico + Avançado liberados e link liberado para baixar/abrir o projeto. Envie as senhas ao cliente pelo WhatsApp ou E-mail:
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard.writeText(fullUnlockBundle.fullMessage);
+                  setCopiedFullBundle(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-800 text-white hover:bg-slate-700"
+              >
+                {copiedFullBundle ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedFullBundle ? 'Copiado!' : 'Copiar Tudo'}</span>
+              </button>
+              <a
+                href={fullUnlockBundle.whatsappShareUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-500 text-slate-950 hover:bg-emerald-400"
+              >
+                <span>Enviar no WhatsApp</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+              {fullUnlockBundle.mailtoUrl && (
+                <a
+                  href={fullUnlockBundle.mailtoUrl}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-cyan-500 text-slate-950 hover:bg-cyan-400"
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  <span>Enviar por E-mail</span>
+                </a>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-mono">
+            <div className="p-2.5 rounded-lg bg-[#07090E] border border-slate-800">
+              <span className="text-slate-400">Senha de Login: </span>
+              <span className="text-cyan-300 font-bold">{fullUnlockBundle.loginPassword}</span>
+            </div>
+            {fullUnlockBundle.advancedPassword && (
+              <div className="p-2.5 rounded-lg bg-[#07090E] border border-slate-800">
+                <span className="text-slate-400">Senha Modo Avançado: </span>
+                <span className="text-emerald-300 font-bold">{fullUnlockBundle.advancedPassword}</span>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {issuedCredential && (
         <div className="bg-cyan-950/30 border border-cyan-500/40 rounded-xl p-5 space-y-3">
@@ -946,18 +1151,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
                     type="button"
                     disabled={updatingAccessUid === reqItem.ownerId}
                     onClick={() =>
-                      void handleSetUserAccess({
-                        targetUid: reqItem.ownerId,
-                        targetEmail: reqItem.userEmail,
-                        targetName: reqItem.userName,
-                        accessTier: 'both',
-                        requestId: reqItem.requestId,
-                        action: 'approve',
-                      })
+                      void handleUnlock100AndGeneratePassword(
+                        {
+                          uid: reqItem.ownerId,
+                          email: reqItem.userEmail,
+                          displayName: reqItem.userName,
+                        },
+                        reqItem.requestId
+                      )
                     }
                     className="px-2.5 py-1.5 text-[11px] font-semibold rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 disabled:opacity-40"
                   >
-                    Liberar Ambos
+                    Liberar 100% + Senha
                   </button>
                   {reqItem.status === 'pending' && (
                     <button
@@ -1038,9 +1243,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
             <Users className="w-5 h-5 text-cyan-400 shrink-0" />
-            <h3 className="font-display text-base font-semibold text-white">
-              Cadastros, Emissão de Senhas e Liberação por Login
-            </h3>
+            <div>
+              <h3 className="font-display text-base font-semibold text-white">
+                Todos os Logins, Cadastros e Liberação 100% ({allUsers.length})
+              </h3>
+              <p className="text-[11px] text-slate-400">
+                Pessoas que entraram com Google ou cadastraram por E-mail. Libere 100% após PIX CPF 330.048.558.44 e comprovante no Zap (96) 98115-3517.
+              </p>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
@@ -1112,6 +1322,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
                   <td className="py-3 px-3">
                     <div className="font-medium text-slate-100">{u.displayName}</div>
                     <div className="text-[11px] text-slate-400">{u.email}</div>
+                    {typeof u.sitesCount === 'number' && u.sitesCount > 0 && (
+                      <div className="text-[10px] font-mono text-cyan-400 mt-0.5">
+                        {u.sitesCount} {u.sitesCount === 1 ? 'projeto/link criado' : 'projetos/links criados'}
+                      </div>
+                    )}
                   </td>
                   <td className="py-3 px-3">
                     <div
@@ -1124,8 +1339,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
                       {u.accountStatus === 'pending_password' ? 'Aguardando Senha' : 'Ativo'}
                     </div>
                     <div className="text-[11px] text-slate-400">
-                      {u.authProvider === 'google' ? 'Google' : 'E-mail'} · CAPTCHA OK
+                      {u.authProvider === 'google' ? 'Login Google' : 'Cadastro E-mail'} · CAPTCHA OK
                     </div>
+                    {(u.lastLoginAt || u.updatedAt) && (
+                      <div className="text-[10px] font-mono text-slate-500">
+                        Último acesso:{' '}
+                        {new Date(u.lastLoginAt || u.updatedAt).toLocaleString('pt-BR', {
+                          day: '2-digit',
+                          month: '2-digit',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </div>
+                    )}
                   </td>
                   <td className="py-3 px-3">
                     <div
@@ -1138,15 +1364,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
                       Pesquisas: {u.searchesUsed ?? 0}/10 · Links: {u.linksUsed ?? 0}/3
                     </div>
                     <div className="flex flex-wrap gap-1 mt-1 text-[10px] font-mono">
-                      {u.basicUnlocked && (
-                        <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
-                          Básico OK
+                      {u.basicUnlocked && u.advancedUnlocked ? (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold">
+                          100% Liberado · Download OK
                         </span>
-                      )}
-                      {u.advancedUnlocked && (
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                          Avançado OK
-                        </span>
+                      ) : (
+                        <>
+                          {u.basicUnlocked && (
+                            <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                              Básico OK
+                            </span>
+                          )}
+                          {u.advancedUnlocked && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                              Avançado OK
+                            </span>
+                          )}
+                        </>
                       )}
                       {!u.basicUnlocked && !u.advancedUnlocked && (
                         <span
@@ -1219,17 +1453,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
                         type="button"
                         disabled={updatingAccessUid === u.uid}
                         onClick={() =>
-                          void handleSetUserAccess({
-                            targetUid: u.uid,
-                            targetEmail: u.email,
-                            targetName: u.displayName,
-                            accessTier: 'both',
+                          void handleUnlock100AndGeneratePassword({
+                            uid: u.uid,
+                            email: u.email,
+                            displayName: u.displayName,
                           })
                         }
-                        title="Liberar Básico e Avançado"
-                        className="px-2 py-1 text-[10px] font-semibold rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500 hover:text-slate-950 disabled:opacity-40"
+                        title="Liberar uso 100% + download de projetos/links e gerar senha após PIX"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[10px] font-semibold rounded bg-emerald-500 text-slate-950 hover:bg-emerald-400 disabled:opacity-40 whitespace-nowrap"
                       >
-                        Ambos
+                        <ShieldCheck className="w-3 h-3" />
+                        <span>Liberar 100% + Senha</span>
                       </button>
 
                       {(u.basicUnlocked || u.advancedUnlocked) && (

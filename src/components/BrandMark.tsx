@@ -1,11 +1,12 @@
 import React from 'react';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface BrandMarkProps {
   onClick?: () => void;
 }
 
 export const BrandMark: React.FC<BrandMarkProps> = ({ onClick }) => {
-  const content = (
+  const brandHeader = (
     <div className="flex flex-col items-start leading-tight text-left">
       <span className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap">
         Blubeck Neural AI
@@ -29,17 +30,20 @@ export const BrandMark: React.FC<BrandMarkProps> = ({ onClick }) => {
     </div>
   );
 
-  if (onClick) {
-    return (
-      <button
-        type="button"
-        onClick={onClick}
-        className="shrink-0 focus:outline-none hover:opacity-90 transition-opacity"
-      >
-        {content}
-      </button>
-    );
-  }
-
-  return <div className="shrink-0">{content}</div>;
+  return (
+    <div className="shrink-0 flex flex-col items-start gap-1.5">
+      {onClick ? (
+        <button
+          type="button"
+          onClick={onClick}
+          className="focus:outline-none hover:opacity-90 transition-opacity"
+        >
+          {brandHeader}
+        </button>
+      ) : (
+        <div>{brandHeader}</div>
+      )}
+      <PWAInstallButton compact />
+    </div>
+  );
 };

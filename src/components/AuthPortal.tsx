@@ -42,7 +42,6 @@ import {
 import { BrandMark } from './BrandMark';
 import { GeneratedLinkCard, PhotoEditCard, VectorArtCard, VideoEditCard } from './ChatMediaCard';
 import { BrainProcessingStage, NeuralBrainCanvas } from './NeuralBrainCanvas';
-import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthPortalProps {
   onAuthenticated: (user: AuthUser) => void;
@@ -364,6 +363,11 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ onAuthenticated }) => {
       const fbUser = credential.user;
       const idToken = await fbUser.getIdToken();
 
+      void fetch('/api/auth/sync-session', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${idToken}` },
+      }).catch(() => {});
+
       let selfInfo: SelfNetworkInfo = {
         observedIp: 'Sessão Google',
         deviceSummary: navigator.platform || 'Navegador Web',
@@ -672,7 +676,6 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({ onAuthenticated }) => {
           </nav>
 
           <div className="flex items-center gap-3 shrink-0">
-            <PWAInstallButton />
             {activeScreen === 'main' ? (
               <button
                 type="button"

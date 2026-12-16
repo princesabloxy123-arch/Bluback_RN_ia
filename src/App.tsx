@@ -8,7 +8,6 @@ import { BrandMark } from './components/BrandMark';
 import { DetectiveTerminal } from './components/DetectiveTerminal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { PWAInstallButton } from './components/PWAInstallButton';
 import { SiteBuilder, SiteBuilderDraft } from './components/SiteBuilder';
 import { auth, testFirestoreConnection } from './lib/firebase';
 import { AuthUser } from './types/app';
@@ -28,6 +27,10 @@ export default function App() {
       if (fbUser && fbUser.emailVerified) {
         try {
           const token = await fbUser.getIdToken();
+          void fetch('/api/auth/sync-session', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+          }).catch(() => {});
           const isBootstrapAdmin =
             fbUser.email?.toLowerCase() === 'princesabloxy123@gmail.com';
           setUser((prev) =>
@@ -134,9 +137,8 @@ export default function App() {
                 </button>
               </nav>
 
-              {/* Zone 3: Primary action + PWA Install */}
+              {/* Zone 3: User & Logout */}
               <div className="flex items-center gap-3 shrink-0">
-                <PWAInstallButton />
                 <span className="hidden md:inline text-xs text-slate-400 truncate max-w-[160px]">
                   {user.displayName}
                 </span>

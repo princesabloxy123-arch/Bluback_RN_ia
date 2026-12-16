@@ -206,7 +206,7 @@ interface LocalUserRecord {
   displayName: string;
   email: string;
   passwordHash: string | null;
-  authProvider: 'email';
+  authProvider: 'google' | 'email';
   role: 'user' | 'admin';
   accountStatus: 'active' | 'pending_password';
   adminIssuedLogin?: boolean;
@@ -216,6 +216,7 @@ interface LocalUserRecord {
   deviceSummary: string;
   lastIp: string;
   lastRegion: string;
+  lastLoginAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -332,6 +333,172 @@ const publicIpLinksUsed = new Map<string, number>();
 
 let claimedAdminPasscodeHash: string | null = null;
 let claimedMasterPasscodeHash: string | null = null;
+
+const REGISTRY_DIR = process.env.VERCEL
+  ? '/tmp/.blubeck-data'
+  : path.resolve(process.cwd(), '.data');
+const REGISTRY_FILE = path.join(REGISTRY_DIR, 'blubeck-registry.json');
+let saveRegistryTimer: ReturnType<typeof setTimeout> | null = null;
+
+interface PersistedRegistrySnapshot {
+  users?: LocalUserRecord[];
+  billings?: UserBillingRecord[];
+  paymentRequests?: ServerPaymentRequest[];
+  advancedCodes?: IssuedAdvancedPasscode[];
+  sites?: StoredSite[];
+  siteLeads?: Array<[string, StoredLead[]]>;
+  siteOrders?: Array<[string, StoredOrder[]]>;
+  siteManagementRecords?: Array<[string, ManagementRecord[]]>;
+}
+
+function saveRegistryNow(): void {
+  try {
+    fs.mkdirSync(REGISTRY_DIR, { recursive: true, mode: 0o700 });
+    const snapshot: PersistedRegistrySnapshot = {
+      users: Array.from(localUsersByEmail.values()),
+      billings: Array.from(userBillingByUid.values()),
+      paymentRequests: Array.from(paymentRequestsById.values()),
+      advancedCodes: Array.from(issuedAdvancedCodes.values()),
+      sites: Array.from(generatedSitesBySlug.values()),
+      siteLeads: Array.from(siteLeadsBySlug.entries()),
+      siteOrders: Array.from(siteOrdersBySlug.entries()),
+      siteManagementRecords: Array.from(siteManagementRecordsBySlug.entries()),
+    };
+    const tmpFile = `${REGISTRY_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(snapshot), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpFile, REGISTRY_FILE);
+  } catch {
+    // Ignore persistence write errors in read-only sandboxes
+  }
+}
+
+function scheduleSaveRegistry(): void {
+  if (saveRegistryTimer) return;
+  saveRegistryTimer = setTimeout(() => {
+    saveRegistryTimer = null;
+    saveRegistryNow();
+  }, 400);
+}
+
+function loadRegistry(): void {
+  try {
+    if (!fs.existsSync(REGISTRY_FILE)) return;
+    const raw = fs.readFileSync(REGISTRY_FILE, 'utf8');
+    if (!raw.trim()) return;
+    const parsed = JSON.parse(raw) as PersistedRegistrySnapshot;
+    if (Array.isArray(parsed.users)) {
+      for (const u of parsed.users) {
+        if (u && typeof u.email === 'string' && typeof u.uid === 'string') {
+          localUsersByEmail.set(u.email.toLowerCase(), u);
+        }
+      }
+    }
+    if (Array.isArray(parsed.billings)) {
+      for (const b of parsed.billings) {
+        if (b && typeof b.uid === 'string') {
+          userBillingByUid.set(b.uid, b);
+        }
+      }
+    }
+    if (Array.isArray(parsed.paymentRequests)) {
+      for (const r of parsed.paymentRequests) {
+        if (r && typeof r.requestId === 'string') {
+          paymentRequestsById.set(r.requestId, r);
+        }
+      }
+    }
+    if (Array.isArray(parsed.advancedCodes)) {
+      for (const c of parsed.advancedCodes) {
+        if (c && typeof c.codeId === 'string') {
+          issuedAdvancedCodes.set(c.codeId, c);
+        }
+      }
+    }
+    if (Array.isArray(parsed.sites)) {
+      for (const s of parsed.sites) {
+        if (s && typeof s.slug === 'string') {
+          generatedSitesBySlug.set(s.slug, s);
+        }
+      }
+    }
+    if (Array.isArray(parsed.siteLeads)) {
+      for (const [slug, rows] of parsed.siteLeads) {
+        if (typeof slug === 'string' && Array.isArray(rows)) siteLeadsBySlug.set(slug, rows);
+      }
+    }
+    if (Array.isArray(parsed.siteOrders)) {
+      for (const [slug, rows] of parsed.siteOrders) {
+        if (typeof slug === 'string' && Array.isArray(rows)) siteOrdersBySlug.set(slug, rows);
+      }
+    }
+    if (Array.isArray(parsed.siteManagementRecords)) {
+      for (const [slug, rows] of parsed.siteManagementRecords) {
+        if (typeof slug === 'string' && Array.isArray(rows)) siteManagementRecordsBySlug.set(slug, rows);
+      }
+    }
+  } catch {
+    // Ignore malformed registry snapshot
+  }
+}
+
+loadRegistry();
+
+function upsertTrackedUserFromAuth(req: Request, user: AuthenticatedUser): LocalUserRecord | null {
+  if (!user.email || user.provider === 'admin_passcode') return null;
+  const normEmail = user.email.trim().toLowerCase();
+  const now = new Date().toISOString();
+  const existing = localUsersByEmail.get(normEmail);
+  const ip = getClientIp(req);
+  const region = getGeoRegionFromHeaders(req);
+  const device = parseDeviceSummary(req.headers['user-agent']);
+
+  if (existing) {
+    existing.uid = user.uid || existing.uid;
+    if (user.displayName && user.displayName.trim()) {
+      existing.displayName = user.displayName.trim().slice(0, 100);
+    }
+    if (user.provider === 'google') {
+      existing.authProvider = 'google';
+    }
+    if (user.role === 'admin') {
+      existing.role = 'admin';
+    }
+    existing.accountStatus = existing.accountStatus === 'pending_password' && existing.passwordHash === null && existing.authProvider === 'email'
+      ? 'pending_password'
+      : 'active';
+    existing.deviceSummary = device;
+    existing.lastIp = ip;
+    existing.lastRegion = region;
+    existing.lastLoginAt = now;
+    existing.updatedAt = now;
+    getOrCreateBilling(existing.uid, existing.email, existing.displayName);
+    scheduleSaveRegistry();
+    return existing;
+  }
+
+  const created: LocalUserRecord = {
+    uid: user.uid,
+    displayName: (user.displayName || normEmail.split('@')[0] || 'Usuário').trim().slice(0, 100),
+    email: normEmail,
+    passwordHash: null,
+    authProvider: user.provider === 'google' ? 'google' : 'email',
+    role: user.role,
+    accountStatus: 'active',
+    captchaVerified: true,
+    termsAccepted: true,
+    termsAcceptedAt: now,
+    deviceSummary: device,
+    lastIp: ip,
+    lastRegion: region,
+    lastLoginAt: now,
+    createdAt: now,
+    updatedAt: now,
+  };
+  localUsersByEmail.set(normEmail, created);
+  getOrCreateBilling(created.uid, created.email, created.displayName);
+  scheduleSaveRegistry();
+  return created;
+}
 
 function checkAdminAuthRateLimit(req: Request): boolean {
   const ip = getClientIp(req);
@@ -488,6 +655,7 @@ function maybeActivateTasting(
     billing.tastingStartedAt = new Date(nowMs).toISOString();
     billing.tastingExpiresAt = new Date(nowMs + TASTING_DURATION_MS).toISOString();
     billing.updatedAt = billing.tastingStartedAt;
+    scheduleSaveRegistry();
     return true;
   }
   return false;
@@ -1409,6 +1577,7 @@ Retorne também playbackRate (0.5 a 2.0), aspectRatio ("original" | "9:16" | "16
     siteOrdersBySlug.set(slug, []);
     siteManagementRecordsBySlug.set(slug, initialMgmtRecords);
     siteMembersBySlug.set(slug, membersMap);
+    scheduleSaveRegistry();
 
     return {
       text: parsed.chatResponse || 'Página e painel de gerenciamento criados com sucesso! Abra em nova aba para ver tudo na tela principal e usar o Robozinho.',
@@ -1712,11 +1881,13 @@ export function createApp() {
       deviceSummary: parseDeviceSummary(req.headers['user-agent']),
       lastIp: getClientIp(req),
       lastRegion: getGeoRegionFromHeaders(req),
+      lastLoginAt: wantsAdminPassword ? undefined : now,
       createdAt: now,
       updatedAt: now,
     };
     localUsersByEmail.set(normEmail, record);
     getOrCreateBilling(record.uid, record.email, record.displayName);
+    saveRegistryNow();
 
     const adminWhatsAppUrl = buildWhatsAppAdminUrl(record.displayName, record.email, wantsAdminPassword);
     const { passwordHash: _ignored, ...safeProfile } = record;
@@ -1747,6 +1918,18 @@ export function createApp() {
       user: safeProfile,
       adminWhatsAppUrl,
     });
+  });
+
+  // Sync any Google / verified session into the Master Admin registry
+  app.post('/api/auth/sync-session', requireAuth, (req: AuthedRequest, res) => {
+    const tracked = upsertTrackedUserFromAuth(req, req.authUser!);
+    saveRegistryNow();
+    if (!tracked) {
+      res.json({ ok: true });
+      return;
+    }
+    const { passwordHash: _ignored, ...safe } = tracked;
+    res.json({ ok: true, user: safe });
   });
 
   // 3. Email/Password Login
@@ -1784,8 +1967,10 @@ export function createApp() {
     record.deviceSummary = parseDeviceSummary(req.headers['user-agent']);
     record.lastIp = getClientIp(req);
     record.lastRegion = getGeoRegionFromHeaders(req);
-    record.updatedAt = new Date().toISOString();
+    record.lastLoginAt = new Date().toISOString();
+    record.updatedAt = record.lastLoginAt;
     getOrCreateBilling(record.uid, record.email, record.displayName);
+    saveRegistryNow();
 
     const token = createSessionToken({
       uid: record.uid,
@@ -2355,6 +2540,7 @@ Entrada: ${typeof commandInput === 'string' ? commandInput : 'N/A'}`,
       quota.billing.linksUsed += 1;
       quota.billing.updatedAt = new Date().toISOString();
       maybeActivateTasting(req, req.authUser!, quota.billing);
+      scheduleSaveRegistry();
       const billingPayload = buildBillingPayload(req, req.authUser!, quota.billing);
 
       res.status(201).json({
@@ -3098,6 +3284,7 @@ Interprete o pedido e devolva JSON com:
 
   // Billing, 10-Search / 3-Link Quota & R$100/mo PIX Payment Unlock Requests
   app.get('/api/billing/status', requireAuth, async (req: AuthedRequest, res) => {
+    upsertTrackedUserFromAuth(req, req.authUser!);
     const billing = getOrCreateBilling(req.authUser!.uid, req.authUser!.email, req.authUser!.displayName);
     await syncFirestoreBillingIfGoogle(req, req.authUser!, billing);
     res.json(buildBillingPayload(req, req.authUser!, billing));
@@ -3137,6 +3324,7 @@ Interprete o pedido e devolva JSON com:
       billing.subscriptionStatus = 'pending_payment';
     }
     billing.updatedAt = now;
+    saveRegistryNow();
 
     const tierLabel = tier === 'basic' ? 'Área Básica (30%)' : tier === 'advanced' ? 'Modo Avançado (100%)' : 'Básico + Avançado';
     const whatsMsg = `Olá ${ADMIN_RECIPIENT_NAME}! Solicitação de liberação Blubeck (R$ ${MONTHLY_PLAN_BRL}/mês via PIX CPF ${ADMIN_PIX_CPF}):\nUsuário: ${req.authUser!.displayName}\nE-mail: ${req.authUser!.email}\nPlano: ${tierLabel}\nComprovante/Ref: ${refText}`;
@@ -3458,6 +3646,7 @@ Interprete o pedido e devolva JSON com:
       }
     }
 
+    saveRegistryNow();
     res.json({ ok: true, restoredSites });
   });
 
@@ -3624,10 +3813,17 @@ Interprete o pedido e devolva JSON com:
   });
 
   app.get('/api/admin/users', requireAuth, requireAdmin, (_req: AuthedRequest, res) => {
-    const list = Array.from(localUsersByEmail.values()).map(({ passwordHash: _ignored, ...safe }) => {
+    const siteCountsByOwner = new Map<string, number>();
+    for (const s of generatedSitesBySlug.values()) {
+      siteCountsByOwner.set(s.ownerId, (siteCountsByOwner.get(s.ownerId) ?? 0) + 1);
+    }
+
+    const usersByUid = new Map<string, Record<string, unknown>>();
+    for (const { passwordHash: _ignored, ...safe } of localUsersByEmail.values()) {
       const b = userBillingByUid.get(safe.uid);
-      return {
+      usersByUid.set(safe.uid, {
         ...safe,
+        sitesCount: siteCountsByOwner.get(safe.uid) ?? 0,
         searchesUsed: b?.searchesUsed ?? 0,
         linksUsed: b?.linksUsed ?? 0,
         basicUnlocked: b?.basicUnlocked ?? false,
@@ -3638,8 +3834,46 @@ Interprete o pedido e devolva JSON com:
         tastingStartedAt: b?.tastingStartedAt ?? null,
         tastingExpiresAt: b?.tastingExpiresAt ?? null,
         tastingActive: b ? isTastingActive(b) : false,
-      };
-    });
+      });
+    }
+
+    for (const b of userBillingByUid.values()) {
+      if (!b.uid || b.uid === 'local_admin' || usersByUid.has(b.uid)) continue;
+      usersByUid.set(b.uid, {
+        uid: b.uid,
+        displayName: b.displayName || 'Usuário',
+        email: b.email || '',
+        authProvider: 'google',
+        role: b.email.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL ? 'admin' : 'user',
+        accountStatus: 'active',
+        captchaVerified: true,
+        termsAccepted: true,
+        termsAcceptedAt: b.updatedAt,
+        deviceSummary: 'Sessão Ativa',
+        lastIp: '-',
+        lastRegion: '-',
+        sitesCount: siteCountsByOwner.get(b.uid) ?? 0,
+        searchesUsed: b.searchesUsed,
+        linksUsed: b.linksUsed,
+        basicUnlocked: b.basicUnlocked,
+        advancedUnlocked: b.advancedUnlocked,
+        subscriptionStatus: b.subscriptionStatus,
+        planExpiresAt: b.planExpiresAt,
+        tastingUsed: b.tastingUsed,
+        tastingStartedAt: b.tastingStartedAt,
+        tastingExpiresAt: b.tastingExpiresAt,
+        tastingActive: isTastingActive(b),
+        lastLoginAt: b.updatedAt,
+        createdAt: b.updatedAt,
+        updatedAt: b.updatedAt,
+      });
+    }
+
+    const list = Array.from(usersByUid.values()).sort((a, b) =>
+      String(b.lastLoginAt || b.updatedAt || b.createdAt || '').localeCompare(
+        String(a.lastLoginAt || a.updatedAt || a.createdAt || '')
+      )
+    );
     res.json({ users: list });
   });
 
@@ -3678,6 +3912,7 @@ Interprete o pedido e devolva JSON com:
       billing.tastingStartedAt = null;
       billing.tastingExpiresAt = null;
       billing.updatedAt = now;
+      saveRegistryNow();
       res.json({ ok: true, billing });
       return;
     }
@@ -3693,6 +3928,7 @@ Interprete o pedido e devolva JSON com:
         billing.subscriptionStatus = 'free';
       }
       billing.updatedAt = now;
+      saveRegistryNow();
       res.json({ ok: true, billing });
       return;
     }
@@ -3727,6 +3963,14 @@ Interprete o pedido e devolva JSON com:
     }
     billing.updatedAt = now;
 
+    if (typeof targetEmail === 'string' && targetEmail.includes('@')) {
+      const localRec = localUsersByEmail.get(targetEmail.trim().toLowerCase());
+      if (localRec && tier !== 'none') {
+        localRec.accountStatus = 'active';
+        localRec.updatedAt = now;
+      }
+    }
+
     if (typeof requestId === 'string' && paymentRequestsById.has(requestId)) {
       const reqRec = paymentRequestsById.get(requestId)!;
       reqRec.status = 'approved';
@@ -3734,6 +3978,7 @@ Interprete o pedido e devolva JSON com:
       reqRec.updatedAt = now;
     }
 
+    saveRegistryNow();
     res.json({ ok: true, billing });
   });
 
@@ -3755,6 +4000,7 @@ Interprete o pedido e devolva JSON com:
       createdAt: new Date().toISOString(),
     };
     issuedAdvancedCodes.set(codeId, record);
+    saveRegistryNow();
 
     const subject = 'Sua senha de liberação do Modo Avançado · Blubeck Neural AI';
     const body = `Olá ${cleanName},\n\nSua senha de liberação para o Modo Avançado (10.000 opções de gerenciamento + 2M de opções) na plataforma Blubeck Neural AI foi liberada pelo Administrador:\n\nSenha do Modo Avançado: ${advancedPassword}\n\nClique em "Modo Avançado" dentro da plataforma e informe esta senha.`;
@@ -3774,7 +4020,7 @@ Interprete o pedido e devolva JSON com:
   });
 
   app.post('/api/admin/generate-password', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
-    const { email, displayName } = req.body ?? {};
+    const { email, displayName, targetUid } = req.body ?? {};
     if (typeof email !== 'string' || !email.includes('@')) {
       res.status(400).json({ error: 'Informe um e-mail de usuário válido.' });
       return;
@@ -3790,8 +4036,12 @@ Interprete o pedido e devolva JSON com:
       record.adminIssuedLogin = true;
       record.updatedAt = now;
     } else {
+      const resolvedUid =
+        typeof targetUid === 'string' && targetUid.trim()
+          ? targetUid.trim()
+          : `usr_${crypto.randomBytes(10).toString('hex')}`;
       record = {
-        uid: `usr_${crypto.randomBytes(10).toString('hex')}`,
+        uid: resolvedUid,
         displayName:
           typeof displayName === 'string' && displayName.trim()
             ? displayName.trim().slice(0, 100)
@@ -3812,7 +4062,9 @@ Interprete o pedido e devolva JSON com:
         updatedAt: now,
       };
       localUsersByEmail.set(normEmail, record);
+      getOrCreateBilling(record.uid, record.email, record.displayName);
     }
+    saveRegistryNow();
 
     const subject = 'Seu acesso e senha na plataforma Blubeck Neural AI';
     const body = `Olá ${record.displayName},\n\nSeu acesso na plataforma Blubeck Neural AI foi liberado!\n\nE-mail: ${record.email}\nSenha gerada: ${generatedPassword}\n\nAcesse a plataforma e utilize estes dados na aba de Login.`;

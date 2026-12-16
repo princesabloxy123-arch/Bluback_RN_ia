@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
-import { ChevronLeft, ChevronRight, Compass, Cpu, CreditCard, Lock, Network, Phone, Search, Terminal as TerminalIcon } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Clock, Compass, Cpu, CreditCard, Lock, Network, Phone, Search, Terminal as TerminalIcon } from 'lucide-react';
 import {
   DIAGNOSTIC_CATEGORIES,
   DiagnosticModuleItem,
@@ -64,6 +64,21 @@ export const DetectiveTerminal: React.FC<DetectiveTerminalProps> = ({ user }) =>
   useEffect(() => {
     void loadBilling();
   }, [loadBilling]);
+
+  useEffect(() => {
+    if (!billingStatus?.tastingActive) return;
+    const id = setInterval(() => {
+      void loadBilling();
+    }, 60_000);
+    return () => clearInterval(id);
+  }, [billingStatus?.tastingActive, loadBilling]);
+
+  const formatTastingRemaining = (seconds?: number) => {
+    const total = Math.max(0, Math.floor(seconds || 0));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    return `${h}h ${String(m).padStart(2, '0')}m`;
+  };
 
   // Terminal console
   const [cmdInput, setCmdInput] = useState('');
@@ -652,12 +667,18 @@ export const DetectiveTerminal: React.FC<DetectiveTerminalProps> = ({ user }) =>
                 setPaymentReason('');
                 setPaymentModalOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-sans font-medium rounded-lg bg-[#07090E] border border-amber-500/40 text-amber-300 hover:border-amber-400 transition-colors whitespace-nowrap"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-sans font-medium rounded-lg bg-[#07090E] border transition-colors whitespace-nowrap ${
+                billingStatus?.tastingActive
+                  ? 'border-cyan-500/50 text-cyan-300 hover:border-cyan-400'
+                  : 'border-amber-500/40 text-amber-300 hover:border-amber-400'
+              }`}
             >
               {billingStatus?.unlimited ||
               billingStatus?.basicUnlocked ||
               billingStatus?.advancedUnlocked ? (
                 <CreditCard className="w-3 h-3 text-emerald-400" />
+              ) : billingStatus?.tastingActive ? (
+                <Clock className="w-3 h-3 text-cyan-400" />
               ) : (
                 <Lock className="w-3 h-3 text-amber-400" />
               )}
@@ -666,7 +687,11 @@ export const DetectiveTerminal: React.FC<DetectiveTerminalProps> = ({ user }) =>
                   ? 'Admin Ilimitado'
                   : billingStatus?.basicUnlocked || billingStatus?.advancedUnlocked
                     ? 'Acesso Liberado'
-                    : `Pesquisas: ${billingStatus?.searchesUsed ?? 0}/${billingStatus?.freeSearchLimit ?? 10} grátis`}
+                    : billingStatus?.tastingActive
+                      ? `Degustação: ${formatTastingRemaining(billingStatus.tastingRemainingSeconds)} (somente preview)`
+                      : billingStatus?.tastingUsed
+                        ? 'Degustação encerrada · Liberar'
+                        : `Pesquisas: ${billingStatus?.searchesUsed ?? 0}/${billingStatus?.freeSearchLimit ?? 10} grátis`}
               </span>
             </button>
             <button

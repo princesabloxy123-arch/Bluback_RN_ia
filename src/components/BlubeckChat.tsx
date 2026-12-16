@@ -16,6 +16,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Copy,
   Cpu,
   CreditCard,
@@ -247,6 +248,21 @@ export const BlubeckChat: React.FC<BlubeckChatProps> = ({ user, onSendToSiteBuil
   useEffect(() => {
     void loadBilling();
   }, [loadBilling]);
+
+  useEffect(() => {
+    if (!billingStatus?.tastingActive) return;
+    const id = setInterval(() => {
+      void loadBilling();
+    }, 60_000);
+    return () => clearInterval(id);
+  }, [billingStatus?.tastingActive, loadBilling]);
+
+  const formatTastingRemaining = (seconds?: number) => {
+    const total = Math.max(0, Math.floor(seconds || 0));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    return `${h}h ${String(m).padStart(2, '0')}m`;
+  };
 
   useEffect(() => {
     if (!isFirestoreBacked) return;
@@ -1584,12 +1600,18 @@ export const BlubeckChat: React.FC<BlubeckChatProps> = ({ user, onSendToSiteBuil
                 setPaymentReason('');
                 setPaymentModalOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-lg bg-[#07090E] border border-amber-500/40 text-amber-300 hover:border-amber-400 transition-colors whitespace-nowrap shrink-0"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-lg bg-[#07090E] border transition-colors whitespace-nowrap shrink-0 ${
+                billingStatus?.tastingActive
+                  ? 'border-cyan-500/50 text-cyan-300 hover:border-cyan-400'
+                  : 'border-amber-500/40 text-amber-300 hover:border-amber-400'
+              }`}
             >
               {billingStatus?.unlimited ||
               billingStatus?.basicUnlocked ||
               billingStatus?.advancedUnlocked ? (
                 <CreditCard className="w-3 h-3 text-emerald-400" />
+              ) : billingStatus?.tastingActive ? (
+                <Clock className="w-3 h-3 text-cyan-400" />
               ) : (
                 <Lock className="w-3 h-3 text-amber-400" />
               )}
@@ -1599,7 +1621,11 @@ export const BlubeckChat: React.FC<BlubeckChatProps> = ({ user, onSendToSiteBuil
                   : (modeTier === 'basic' && billingStatus?.basicUnlocked) ||
                       (modeTier === 'advanced' && billingStatus?.advancedUnlocked)
                     ? 'Acesso Liberado'
-                    : `Pesquisas: ${billingStatus?.searchesUsed ?? 0}/${billingStatus?.freeSearchLimit ?? 10} grátis`}
+                    : billingStatus?.tastingActive
+                      ? `Degustação: ${formatTastingRemaining(billingStatus.tastingRemainingSeconds)} (somente preview)`
+                      : billingStatus?.tastingUsed
+                        ? 'Degustação encerrada · Liberar'
+                        : `Pesquisas: ${billingStatus?.searchesUsed ?? 0}/${billingStatus?.freeSearchLimit ?? 10} grátis`}
               </span>
             </button>
 
@@ -1793,7 +1819,20 @@ export const BlubeckChat: React.FC<BlubeckChatProps> = ({ user, onSendToSiteBuil
                   {videoEdit && (
                     <VideoEditCard sourceDataUrl={videoEdit.sourceDataUrl} spec={videoEdit.spec} />
                   )}
-                  {generatedLink && <GeneratedLinkCard link={generatedLink} />}
+                  {generatedLink && (
+                    <GeneratedLinkCard
+                      link={generatedLink}
+                      linkDownloadBlocked={Boolean(
+                        billingStatus?.linkDownloadBlocked || generatedLink.downloadBlocked
+                      )}
+                      onBlockedDownload={() => {
+                        setPaymentReason(
+                          'Você está no período de degustação de 2 horas: visualize a página no Preview do app. Para baixar, copiar ou abrir o link externo, libere o acesso via PIX e contate o Administrador.'
+                        );
+                        setPaymentModalOpen(true);
+                      }}
+                    />
+                  )}
                 </div>
               </div>
             );

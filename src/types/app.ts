@@ -26,6 +26,10 @@ export interface UserProfileRecord {
   advancedUnlocked?: boolean;
   subscriptionStatus?: 'free' | 'pending_payment' | 'active_basic' | 'active_advanced' | 'active_all';
   planExpiresAt?: string | null;
+  tastingUsed?: boolean;
+  tastingStartedAt?: string | null;
+  tastingExpiresAt?: string | null;
+  tastingActive?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -134,6 +138,8 @@ export interface GeneratedLinkInfo {
   title: string;
   kindLabel: string;
   urlPath: string;
+  previewPath?: string;
+  downloadBlocked?: boolean;
   defaultManagerAccess?: ManagerAccessCredential;
 }
 
@@ -244,6 +250,8 @@ export interface GeneratedSiteRecord {
   leadsCount?: number;
   ordersCount?: number;
   recordsCount?: number;
+  previewPath?: string;
+  downloadBlocked?: boolean;
   defaultManagerEmail?: string;
   defaultManagerAccess?: ManagerAccessCredential;
 }
@@ -304,6 +312,12 @@ export interface BillingStatusInfo {
   advancedUnlocked: boolean;
   subscriptionStatus: 'free' | 'pending_payment' | 'active_basic' | 'active_advanced' | 'active_all';
   planExpiresAt: string | null;
+  tastingActive?: boolean;
+  tastingUsed?: boolean;
+  tastingStartedAt?: string | null;
+  tastingExpiresAt?: string | null;
+  tastingRemainingSeconds?: number;
+  linkDownloadBlocked?: boolean;
   monthlyPriceBrl: number;
   recipientName: string;
   pixCpf: string;

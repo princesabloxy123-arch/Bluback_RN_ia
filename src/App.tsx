@@ -7,8 +7,6 @@ import { BlubeckChat } from './components/BlubeckChat';
 import { BrandMark } from './components/BrandMark';
 import { DetectiveTerminal } from './components/DetectiveTerminal';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { FloatingPromoVideo } from './components/FloatingPromoVideo';
-import { FloatingRoamingBrain } from './components/NeuralBrainCanvas';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { SiteBuilder, SiteBuilderDraft } from './components/SiteBuilder';
@@ -77,8 +75,6 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      <FloatingRoamingBrain />
-      <FloatingPromoVideo />
       <OfflineIndicator />
       {!user ? (
         <AuthPortal onAuthenticated={(authedUser) => setUser(authedUser)} />

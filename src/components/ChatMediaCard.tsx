@@ -5,9 +5,11 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
   Film,
   Globe,
   KeyRound,
+  Lock,
   Pause,
   Play,
   SlidersHorizontal,
@@ -1615,12 +1617,23 @@ export const VideoEditCard: React.FC<{ sourceDataUrl: string; spec: VideoEditSpe
   );
 };
 
-export const GeneratedLinkCard: React.FC<{ link: GeneratedLinkInfo }> = ({ link }) => {
+export const GeneratedLinkCard: React.FC<{
+  link: GeneratedLinkInfo;
+  linkDownloadBlocked?: boolean;
+  onBlockedDownload?: () => void;
+}> = ({ link, linkDownloadBlocked = false, onBlockedDownload }) => {
   const [copied, setCopied] = useState<'url' | 'email' | 'pass' | null>(null);
+  const [showInlinePreview, setShowInlinePreview] = useState(false);
   const fullUrl =
     typeof window !== 'undefined' ? `${window.location.origin}${link.urlPath}` : link.urlPath;
+  const isBlocked = Boolean(linkDownloadBlocked || link.downloadBlocked);
+  const previewSrc = link.previewPath || link.urlPath;
 
   const copyValue = (kind: 'url' | 'email' | 'pass', value: string) => {
+    if (kind === 'url' && isBlocked) {
+      onBlockedDownload?.();
+      return;
+    }
     void navigator.clipboard.writeText(value);
     setCopied(kind);
     setTimeout(() => setCopied(null), 1600);
@@ -1639,7 +1652,9 @@ export const GeneratedLinkCard: React.FC<{ link: GeneratedLinkInfo }> = ({ link 
       </div>
       <div className="text-sm font-semibold text-white">{link.title}</div>
       <div className="text-xs font-mono text-slate-300 truncate bg-[#07090E] px-2.5 py-1.5 rounded border border-slate-800">
-        {fullUrl}
+        {isBlocked
+          ? 'Link externo bloqueado na degustação (2h) — clique em "Ver no Preview" abaixo'
+          : fullUrl}
       </div>
 
       {link.defaultManagerAccess && (
@@ -1691,37 +1706,87 @@ export const GeneratedLinkCard: React.FC<{ link: GeneratedLinkInfo }> = ({ link 
       )}
 
       <div className="flex flex-wrap items-center gap-2">
-        <a
-          href={link.urlPath}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-cyan-500 text-slate-950 hover:bg-cyan-400"
-        >
-          <span>Abrir Link Principal</span>
-          <ExternalLink className="w-3.5 h-3.5" />
-        </a>
-        <a
-          href={`${link.urlPath}?painel=1`}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-500 text-slate-950 hover:bg-emerald-400"
-        >
-          <span>Dashboard de Controle</span>
-          <ExternalLink className="w-3.5 h-3.5" />
-        </a>
         <button
           type="button"
-          onClick={() => copyValue('url', fullUrl)}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-800 text-slate-100 hover:bg-slate-700"
+          onClick={() => setShowInlinePreview((prev) => !prev)}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-cyan-500 text-slate-950 hover:bg-cyan-400"
         >
-          {copied === 'url' ? (
-            <Check className="w-3.5 h-3.5 text-emerald-400" />
-          ) : (
-            <Copy className="w-3.5 h-3.5" />
-          )}
-          <span>{copied === 'url' ? 'Link Copiado' : 'Copiar Link'}</span>
+          <Eye className="w-3.5 h-3.5" />
+          <span>{showInlinePreview ? 'Ocultar Preview' : 'Ver no Preview'}</span>
         </button>
+
+        {isBlocked ? (
+          <>
+            <button
+              type="button"
+              onClick={() => onBlockedDownload?.()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Baixar / Abrir Link (Bloqueado 2h)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onBlockedDownload?.()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-800 border border-slate-700 text-slate-300 hover:text-white"
+            >
+              <Lock className="w-3.5 h-3.5 text-amber-400" />
+              <span>Copiar Link</span>
+            </button>
+          </>
+        ) : (
+          <>
+            <a
+              href={link.urlPath}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 border border-cyan-500/50 text-cyan-300 hover:bg-slate-700"
+            >
+              <span>Abrir Link Principal</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+            <a
+              href={`${link.urlPath}?painel=1`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-500 text-slate-950 hover:bg-emerald-400"
+            >
+              <span>Dashboard de Controle</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+            <button
+              type="button"
+              onClick={() => copyValue('url', fullUrl)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-800 text-slate-100 hover:bg-slate-700"
+            >
+              {copied === 'url' ? (
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              <span>{copied === 'url' ? 'Link Copiado' : 'Copiar Link'}</span>
+            </button>
+          </>
+        )}
       </div>
+
+      {showInlinePreview && (
+        <div className="mt-2 rounded-lg overflow-hidden border border-cyan-500/40 bg-[#05070B]">
+          <div className="px-3 py-1.5 bg-[#07090E] border-b border-slate-800 flex items-center justify-between text-[11px] font-mono text-cyan-300">
+            <span>
+              Preview no App · {link.subdomain ? `${link.subdomain}.blubeck.app` : link.title}
+            </span>
+            {isBlocked && (
+              <span className="text-amber-300">Degustação 2h (somente prévia)</span>
+            )}
+          </div>
+          <iframe
+            title={`Preview ${link.title}`}
+            src={previewSrc}
+            className="w-full h-[460px] border-0 bg-[#07090E]"
+          />
+        </div>
+      )}
     </div>
   );
 };

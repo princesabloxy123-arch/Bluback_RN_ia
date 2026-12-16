@@ -17,6 +17,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   CloudDownload,
   Copy,
   CreditCard,
@@ -326,6 +327,14 @@ export const SiteBuilder: React.FC<SiteBuilderProps> = ({ user, initialDraft }) 
     void loadApis();
     void loadBilling();
   }, [loadSites, loadApis, loadBilling]);
+
+  useEffect(() => {
+    if (!billingStatus?.tastingActive) return;
+    const id = setInterval(() => {
+      void loadBilling();
+    }, 60_000);
+    return () => clearInterval(id);
+  }, [billingStatus?.tastingActive, loadBilling]);
 
   useEffect(() => {
     if (user.provider !== 'google') return;
@@ -707,13 +716,43 @@ export const SiteBuilder: React.FC<SiteBuilderProps> = ({ user, initialDraft }) 
     }
   };
 
+  const formatTastingRemaining = (seconds?: number) => {
+    const total = Math.max(0, Math.floor(seconds || 0));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    return `${h}h ${String(m).padStart(2, '0')}m`;
+  };
+
+  const isDownloadBlocked = Boolean(
+    billingStatus?.linkDownloadBlocked || selectedSite?.downloadBlocked
+  );
+
+  const openTastingBlockedModal = (customReason?: string) => {
+    setPaymentReason(
+      customReason ||
+        'Modo Degustação (2 horas): você pode testar tudo no Preview aqui dentro do app, mas baixar, copiar ou abrir o link externo está bloqueado até a liberação do acesso.'
+    );
+    setPaymentModalOpen(true);
+  };
+
   const getSitePath = (site: GeneratedSiteRecord) =>
     `/s/${site.subdomain || 'app'}/${site.slug}`;
+
+  const getPreviewIframeUrl = (site: GeneratedSiteRecord) => {
+    const base = site.previewPath || getSitePath(site);
+    if (!previewVersion) return base;
+    const sep = base.includes('?') ? '&' : '?';
+    return `${base}${sep}v=${previewVersion}`;
+  };
 
   const getPublicUrl = (site: GeneratedSiteRecord) =>
     `${typeof window !== 'undefined' ? window.location.origin : ''}${getSitePath(site)}`;
 
   const handleCopyLink = (site: GeneratedSiteRecord) => {
+    if (billingStatus?.linkDownloadBlocked || site.downloadBlocked) {
+      openTastingBlockedModal();
+      return;
+    }
     void navigator.clipboard.writeText(getPublicUrl(site));
     setCopiedSlug(site.slug);
     setTimeout(() => setCopiedSlug(null), 1600);
@@ -838,6 +877,12 @@ export const SiteBuilder: React.FC<SiteBuilderProps> = ({ user, initialDraft }) 
 
   const handleExportBackup = async () => {
     if (backupBusy) return;
+    if (billingStatus?.linkDownloadBlocked) {
+      openTastingBlockedModal(
+        'Modo Degustação (2 horas): o download de backups e links está bloqueado durante a degustação. Libere o plano para baixar.'
+      );
+      return;
+    }
     setBackupBusy(true);
     setBackupStatus('');
     setBackupError('');
@@ -845,6 +890,15 @@ export const SiteBuilder: React.FC<SiteBuilderProps> = ({ user, initialDraft }) 
       const res = await fetch('/api/backup/export', {
         headers: { Authorization: `Bearer ${user.token}` },
       });
+      if (res.status === 402) {
+        const errData = await safeParseJson<{ error?: string }>(res);
+        openTastingBlockedModal(
+          errData.error ||
+            'Download bloqueado no período de degustação ou após o término. Libere o acesso com o Administrador.'
+        );
+        void loadBilling();
+        return;
+      }
       if (!res.ok) {
         setBackupError('Não foi possível exportar o backup.');
         return;
@@ -950,12 +1004,18 @@ export const SiteBuilder: React.FC<SiteBuilderProps> = ({ user, initialDraft }) 
               setPaymentReason('');
               setPaymentModalOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-[#07090E] border border-amber-500/40 text-amber-300 hover:border-amber-400 transition-colors"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-[#07090E] border transition-colors ${
+              billingStatus?.tastingActive
+                ? 'border-cyan-500/50 text-cyan-300 hover:border-cyan-400'
+                : 'border-amber-500/40 text-amber-300 hover:border-amber-400'
+            }`}
           >
             {billingStatus?.unlimited ||
             billingStatus?.basicUnlocked ||
             billingStatus?.advancedUnlocked ? (
               <CreditCard className="w-3.5 h-3.5 text-emerald-400" />
+            ) : billingStatus?.tastingActive ? (
+              <Clock className="w-3.5 h-3.5 text-cyan-400" />
             ) : (
               <Lock className="w-3.5 h-3.5 text-amber-400" />
             )}
@@ -968,7 +1028,11 @@ export const SiteBuilder: React.FC<SiteBuilderProps> = ({ user, initialDraft }) 
                     ? 'Modo Avançado Liberado'
                     : billingStatus?.basicUnlocked
                       ? 'Área Básica Liberada'
-                      : `Pesquisas: ${billingStatus?.searchesUsed ?? 0}/${billingStatus?.freeSearchLimit ?? 10} · Links: ${billingStatus?.linksUsed ?? 0}/${billingStatus?.freeLimit ?? 3}`}
+                      : billingStatus?.tastingActive
+                        ? `Degustação: ${formatTastingRemaining(billingStatus.tastingRemainingSeconds)} (somente preview)`
+                        : billingStatus?.tastingUsed
+                          ? 'Degustação encerrada · Liberar'
+                          : `Pesquisas: ${billingStatus?.searchesUsed ?? 0}/${billingStatus?.freeSearchLimit ?? 10} · Links: ${billingStatus?.linksUsed ?? 0}/${billingStatus?.freeLimit ?? 3}`}
             </span>
           </button>
 
@@ -1442,7 +1506,12 @@ export const SiteBuilder: React.FC<SiteBuilderProps> = ({ user, initialDraft }) 
                         }}
                         className="inline-flex items-center gap-1 text-slate-300 hover:text-white shrink-0"
                       >
-                        {copiedSlug === site.slug ? (
+                        {billingStatus?.linkDownloadBlocked || site.downloadBlocked ? (
+                          <>
+                            <Lock className="w-3 h-3 text-amber-400" />
+                            <span className="text-amber-300">Bloqueado</span>
+                          </>
+                        ) : copiedSlug === site.slug ? (
                           <>
                             <Check className="w-3 h-3 text-emerald-400" />
                             <span>Copiado</span>
@@ -1508,8 +1577,16 @@ export const SiteBuilder: React.FC<SiteBuilderProps> = ({ user, initialDraft }) 
                       <input
                         type="text"
                         readOnly
-                        value={getPublicUrl(selectedSite)}
-                        className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono bg-[#07090E] border border-slate-800 rounded-md text-cyan-300 focus:outline-none"
+                        value={
+                          isDownloadBlocked
+                            ? 'Bloqueado na degustação (2h) — Visualize no Preview abaixo'
+                            : getPublicUrl(selectedSite)
+                        }
+                        className={`flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono bg-[#07090E] border rounded-md focus:outline-none ${
+                          isDownloadBlocked
+                            ? 'border-amber-500/40 text-amber-300'
+                            : 'border-slate-800 text-cyan-300'
+                        }`}
                       />
                     </div>
 
@@ -1517,35 +1594,73 @@ export const SiteBuilder: React.FC<SiteBuilderProps> = ({ user, initialDraft }) 
                       <button
                         type="button"
                         onClick={() => handleCopyLink(selectedSite)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-800 text-slate-100 hover:bg-slate-700 whitespace-nowrap"
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap ${
+                          isDownloadBlocked
+                            ? 'bg-amber-500/15 border border-amber-500/40 text-amber-200 hover:bg-amber-500/25'
+                            : 'bg-slate-800 text-slate-100 hover:bg-slate-700'
+                        }`}
                       >
-                        {copiedSlug === selectedSite.slug ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        {isDownloadBlocked ? (
+                          <>
+                            <Lock className="w-3.5 h-3.5 text-amber-400" />
+                            <span>Link Bloqueado</span>
+                          </>
+                        ) : copiedSlug === selectedSite.slug ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                            <span>Copiado</span>
+                          </>
                         ) : (
-                          <Copy className="w-3.5 h-3.5" />
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>Copiar Link</span>
+                          </>
                         )}
-                        <span>{copiedSlug === selectedSite.slug ? 'Copiado' : 'Copiar Link'}</span>
                       </button>
 
-                      <a
-                        href={`${getSitePath(selectedSite)}?painel=1`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-500 text-slate-950 hover:bg-emerald-400 whitespace-nowrap"
-                      >
-                        <span>Dashboard de Controle</span>
-                        <ExternalLink className="w-3.5 h-3.5" />
-                      </a>
+                      {isDownloadBlocked ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openTastingBlockedModal()}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 border border-amber-500/40 text-amber-300 hover:bg-slate-700 whitespace-nowrap"
+                          >
+                            <Lock className="w-3.5 h-3.5" />
+                            <span>Dashboard (Liberar)</span>
+                          </button>
 
-                      <a
-                        href={getSitePath(selectedSite)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-cyan-500 text-slate-950 hover:bg-cyan-400 whitespace-nowrap"
-                      >
-                        <span>Abrir em Nova Aba</span>
-                        <ExternalLink className="w-3.5 h-3.5" />
-                      </a>
+                          <button
+                            type="button"
+                            onClick={() => openTastingBlockedModal()}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-200 hover:bg-amber-500/30 whitespace-nowrap"
+                          >
+                            <Lock className="w-3.5 h-3.5" />
+                            <span>Download Bloqueado</span>
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <a
+                            href={`${getSitePath(selectedSite)}?painel=1`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-500 text-slate-950 hover:bg-emerald-400 whitespace-nowrap"
+                          >
+                            <span>Dashboard de Controle</span>
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+
+                          <a
+                            href={getSitePath(selectedSite)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-cyan-500 text-slate-950 hover:bg-cyan-400 whitespace-nowrap"
+                          >
+                            <span>Abrir em Nova Aba</span>
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1598,7 +1713,7 @@ export const SiteBuilder: React.FC<SiteBuilderProps> = ({ user, initialDraft }) 
                     <iframe
                       key={`${selectedSite.slug}-${previewVersion}`}
                       title={selectedSite.title}
-                      src={`${getSitePath(selectedSite)}${previewVersion ? `?v=${previewVersion}` : ''}`}
+                      src={getPreviewIframeUrl(selectedSite)}
                       className="w-full h-full min-h-[540px] border-0"
                     />
                   </div>
@@ -2237,10 +2352,24 @@ fetch('${typeof window !== 'undefined' ? window.location.origin : ''}/api/v1/cli
                 type="button"
                 disabled={backupBusy}
                 onClick={() => void handleExportBackup()}
-                className="w-full py-2.5 px-4 text-xs font-semibold rounded-lg bg-cyan-500 text-slate-950 hover:bg-cyan-400 disabled:opacity-50 inline-flex items-center justify-center gap-2"
+                className={`w-full py-2.5 px-4 text-xs font-semibold rounded-lg disabled:opacity-50 inline-flex items-center justify-center gap-2 ${
+                  billingStatus?.linkDownloadBlocked
+                    ? 'bg-amber-500/20 border border-amber-500/40 text-amber-200 hover:bg-amber-500/30'
+                    : 'bg-cyan-500 text-slate-950 hover:bg-cyan-400'
+                }`}
               >
-                <CloudDownload className="w-4 h-4" />
-                <span>{backupBusy ? 'Processando Backup...' : 'Baixar Backup Completo (.json + Nuvem)'}</span>
+                {billingStatus?.linkDownloadBlocked ? (
+                  <Lock className="w-4 h-4 text-amber-400" />
+                ) : (
+                  <CloudDownload className="w-4 h-4" />
+                )}
+                <span>
+                  {backupBusy
+                    ? 'Processando Backup...'
+                    : billingStatus?.linkDownloadBlocked
+                      ? 'Backup Bloqueado na Degustação (Liberar Acesso)'
+                      : 'Baixar Backup Completo (.json + Nuvem)'}
+                </span>
               </button>
             </div>
 

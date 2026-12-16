@@ -36,6 +36,10 @@ interface ServerBillingSummary {
   linksUsed: number;
   basicUnlocked: boolean;
   advancedUnlocked: boolean;
+  tastingUsed?: boolean;
+  tastingStartedAt?: string | null;
+  tastingExpiresAt?: string | null;
+  tastingActive?: boolean;
   subscriptionStatus: 'free' | 'pending_payment' | 'active_basic' | 'active_advanced' | 'active_all';
   planExpiresAt: string | null;
 }
@@ -249,6 +253,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
           linksUsed: Math.max(u.linksUsed ?? 0, srv.linksUsed),
           basicUnlocked: srv.basicUnlocked || Boolean(u.basicUnlocked),
           advancedUnlocked: srv.advancedUnlocked || Boolean(u.advancedUnlocked),
+          tastingUsed: srv.tastingUsed ?? u.tastingUsed,
+          tastingStartedAt: srv.tastingStartedAt ?? u.tastingStartedAt ?? null,
+          tastingExpiresAt: srv.tastingExpiresAt ?? u.tastingExpiresAt ?? null,
+          tastingActive: srv.tastingActive ?? u.tastingActive,
           subscriptionStatus: srv.subscriptionStatus || u.subscriptionStatus,
           planExpiresAt: srv.planExpiresAt ?? u.planExpiresAt ?? null,
         };
@@ -1143,16 +1151,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
                       {!u.basicUnlocked && !u.advancedUnlocked && (
                         <span
                           className={`px-1.5 py-0.5 rounded ${
-                            (u.searchesUsed ?? 0) >= 10
-                              ? 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
-                              : 'bg-slate-800 text-slate-400'
+                            u.tastingActive
+                              ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30'
+                              : u.tastingUsed || (u.searchesUsed ?? 0) >= 10
+                                ? 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
+                                : 'bg-slate-800 text-slate-400'
                           }`}
                         >
                           {u.subscriptionStatus === 'pending_payment'
                             ? 'Pgto Pendente'
-                            : (u.searchesUsed ?? 0) >= 10
-                              ? 'Cota Excedida (10/10)'
-                              : 'Gratuito (10 pesq.)'}
+                            : u.tastingActive
+                              ? 'Degustação 2h (Preview)'
+                              : u.tastingUsed
+                                ? 'Degustação Expirada'
+                                : (u.searchesUsed ?? 0) >= 10
+                                  ? 'Cota Excedida (10/10)'
+                                  : 'Gratuito (10 pesq.)'}
                         </span>
                       )}
                     </div>
@@ -1238,7 +1252,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ user }) => {
                         </button>
                       )}
 
-                      {((u.searchesUsed ?? 0) > 0 || (u.linksUsed ?? 0) > 0) && (
+                      {((u.searchesUsed ?? 0) > 0 ||
+                        (u.linksUsed ?? 0) > 0 ||
+                        Boolean(u.tastingUsed)) && (
                         <button
                           type="button"
                           disabled={updatingAccessUid === u.uid}

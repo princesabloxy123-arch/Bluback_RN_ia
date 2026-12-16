@@ -57,7 +57,11 @@ function formatBrl(cents: number): string {
   return (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 }
 
-export function renderGeneratedSiteHtml(site: StoredSite): string {
+export function renderGeneratedSiteHtml(
+  site: StoredSite,
+  options?: { previewOnly?: boolean }
+): string {
+  const isPreviewOnly = Boolean(options?.previewOnly);
   const safeSlug = escapeHtml(site.slug);
   const safeSubdomain = escapeHtml(site.subdomain || 'app');
   const safeTitle = escapeHtml(site.title);
@@ -153,7 +157,11 @@ export function renderGeneratedSiteHtml(site: StoredSite): string {
         </div>
         <div style="margin-top:20px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;">
           <div style="font-size:12px;color:#64748b;">Assinatura / Carimbo do Emitente: _______________________________</div>
-          <button type="button" onclick="window.print()" style="padding:10px 18px;border:none;border-radius:8px;background:#0f172a;color:#ffffff;font-weight:700;font-size:13px;cursor:pointer;">Imprimir / Salvar PDF</button>
+          ${
+            isPreviewOnly
+              ? `<span style="padding:8px 14px;border-radius:8px;background:#fef3c7;color:#92400e;font-weight:700;font-size:12px;">Impressão/PDF bloqueada na degustação (2h)</span>`
+              : `<button type="button" onclick="window.print()" style="padding:10px 18px;border:none;border-radius:8px;background:#0f172a;color:#ffffff;font-weight:700;font-size:13px;cursor:pointer;">Imprimir / Salvar PDF</button>`
+          }
         </div>
       </section>`
     : '';
@@ -235,6 +243,11 @@ export function renderGeneratedSiteHtml(site: StoredSite): string {
 </head>
 <body style="margin:0;font-family:system-ui,-apple-system,sans-serif;background:#07090e;color:#f1f5f9;">
   <!-- Top Mode Switcher Bar -->
+  ${
+    isPreviewOnly
+      ? `<div style="background:#78350f;border-bottom:1px solid #f59e0b;color:#fef3c7;padding:8px 16px;font-size:12px;text-align:center;font-weight:600;">Modo Degustação (2h) — Somente Prévia no App · Download, cópia e link externo liberados após pagamento e ativação pelo Administrador.</div>`
+      : ''
+  }
   <header style="position:sticky;top:0;z-index:25;background:rgba(7,9,14,0.94);backdrop-filter:blur(8px);border-bottom:1px solid #1e293b;">
     <div style="max-width:1040px;margin:0 auto;padding:12px 18px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
       <div style="display:flex;align-items:center;gap:10px;min-width:0;">
@@ -260,7 +273,11 @@ export function renderGeneratedSiteHtml(site: StoredSite): string {
           </div>
           <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
             <span id="dashAuthPill" style="font-size:11px;font-family:monospace;padding:6px 10px;border-radius:8px;background:#07090e;border:1px solid #334155;color:#fbbf24;">Visualização · Entre abaixo para editar</span>
-            <button type="button" id="dashExportCsvBtn" style="padding:8px 12px;border-radius:8px;border:1px solid #0891b2;background:#07090e;color:#67e8f9;font-weight:600;font-size:12px;cursor:pointer;">Exportar Relatório (.csv)</button>
+            ${
+              isPreviewOnly
+                ? `<span style="padding:8px 12px;border-radius:8px;border:1px solid #f59e0b;background:#451a03;color:#fde68a;font-weight:600;font-size:11px;">Download/Exportação bloqueada na degustação</span>`
+                : `<button type="button" id="dashExportCsvBtn" style="padding:8px 12px;border-radius:8px;border:1px solid #0891b2;background:#07090e;color:#67e8f9;font-weight:600;font-size:12px;cursor:pointer;">Exportar Relatório (.csv)</button>`
+            }
             <button type="button" id="dashGoMainBtn" style="padding:8px 12px;border-radius:8px;border:1px solid #334155;background:#07090e;color:#e2e8f0;font-weight:600;font-size:12px;cursor:pointer;">Ver Página Pública</button>
           </div>
         </div>

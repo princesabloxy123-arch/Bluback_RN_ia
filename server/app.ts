@@ -19,6 +19,7 @@ const ADMIN_BOOTSTRAP_EMAIL = 'princesabloxy123@gmail.com';
 const ADMIN_WHATSAPP_NUMBER = '5596981153517';
 const FREE_LINK_LIMIT = 3;
 const FREE_SEARCH_LIMIT = 10;
+const TASTING_DURATION_MS = 2 * 60 * 60 * 1000;
 const MONTHLY_PLAN_BRL = 100;
 const ADMIN_RECIPIENT_NAME = 'Raimundo Netto';
 const ADMIN_PIX_CPF = '330.048.558.44';
@@ -284,6 +285,9 @@ interface UserBillingRecord {
   advancedUnlocked: boolean;
   subscriptionStatus: 'free' | 'pending_payment' | 'active_basic' | 'active_advanced' | 'active_all';
   planExpiresAt: string | null;
+  tastingUsed: boolean;
+  tastingStartedAt: string | null;
+  tastingExpiresAt: string | null;
   updatedAt: string;
 }
 
@@ -365,6 +369,9 @@ function getOrCreateBilling(uid: string, email = '', displayName = 'Usuário'): 
     advancedUnlocked: false,
     subscriptionStatus: 'free',
     planExpiresAt: null,
+    tastingUsed: false,
+    tastingStartedAt: null,
+    tastingExpiresAt: null,
     updatedAt: new Date().toISOString(),
   };
   userBillingByUid.set(uid, created);
@@ -458,6 +465,91 @@ function hasActivePaidSearchAccess(req: Request, user: AuthenticatedUser, billin
   return hasValidAdvancedHeaderToken(req, user);
 }
 
+function isTastingActive(billing: UserBillingRecord): boolean {
+  if (!billing.tastingUsed || !billing.tastingExpiresAt) return false;
+  const expMs = new Date(billing.tastingExpiresAt).getTime();
+  return Number.isFinite(expMs) && Date.now() < expMs;
+}
+
+function maybeActivateTasting(
+  req: Request,
+  user: AuthenticatedUser,
+  billing: UserBillingRecord
+): boolean {
+  if (user.role === 'admin' || hasActivePaidSearchAccess(req, user, billing)) {
+    return false;
+  }
+  if (billing.tastingUsed) {
+    return isTastingActive(billing);
+  }
+  if (billing.searchesUsed >= FREE_SEARCH_LIMIT || billing.linksUsed >= FREE_LINK_LIMIT) {
+    const nowMs = Date.now();
+    billing.tastingUsed = true;
+    billing.tastingStartedAt = new Date(nowMs).toISOString();
+    billing.tastingExpiresAt = new Date(nowMs + TASTING_DURATION_MS).toISOString();
+    billing.updatedAt = billing.tastingStartedAt;
+    return true;
+  }
+  return false;
+}
+
+function isLinkDownloadBlocked(
+  req: Request,
+  user: AuthenticatedUser,
+  billing: UserBillingRecord
+): boolean {
+  if (user.role === 'admin' || hasActivePaidSearchAccess(req, user, billing)) {
+    return false;
+  }
+  if (isTastingActive(billing)) return true;
+  if (billing.tastingUsed) return true;
+  return false;
+}
+
+function isOwnerRestrictedForPublicLink(ownerUid: string): {
+  restricted: boolean;
+  tastingActive: boolean;
+  tastingExpired: boolean;
+} {
+  if (!ownerUid || ownerUid === 'local_admin') {
+    return { restricted: false, tastingActive: false, tastingExpired: false };
+  }
+  const billing = userBillingByUid.get(ownerUid);
+  if (!billing) {
+    return { restricted: false, tastingActive: false, tastingExpired: false };
+  }
+  const hasPaid =
+    isPlanActiveAndNotExpired(billing, 'basic') || isPlanActiveAndNotExpired(billing, 'advanced');
+  if (hasPaid) {
+    return { restricted: false, tastingActive: false, tastingExpired: false };
+  }
+  const active = isTastingActive(billing);
+  const expired = billing.tastingUsed && !active;
+  return { restricted: active || expired, tastingActive: active, tastingExpired: expired };
+}
+
+function createSitePreviewToken(slug: string, ownerUid: string): string {
+  return createSessionToken({
+    type: 'site_preview',
+    slug,
+    uid: ownerUid,
+    exp: Date.now() + 2 * 60 * 60 * 1000,
+  });
+}
+
+function verifySitePreviewToken(token: unknown, slug: string): { uid: string } | null {
+  if (typeof token !== 'string' || !token.trim()) return null;
+  const parsed = verifySessionToken(token.trim());
+  if (!parsed || parsed.type !== 'site_preview') return null;
+  if (parsed.slug !== slug || typeof parsed.uid !== 'string') return null;
+  return { uid: parsed.uid };
+}
+
+function buildSignedPreviewPath(site: Pick<StoredSite, 'slug' | 'subdomain' | 'ownerId'>): string {
+  const token = createSitePreviewToken(site.slug, site.ownerId);
+  return `/s/${site.subdomain || 'app'}/${site.slug}?previewToken=${encodeURIComponent(token)}`;
+}
+
 async function canUseSearchForUser(
   req: Request,
   user: AuthenticatedUser
@@ -471,6 +563,9 @@ async function canUseSearchForUser(
     return { allowed: true, billing };
   }
   if (billing.searchesUsed < FREE_SEARCH_LIMIT) {
+    return { allowed: true, billing };
+  }
+  if (maybeActivateTasting(req, user, billing)) {
     return { allowed: true, billing };
   }
   return { allowed: false, billing };
@@ -491,16 +586,28 @@ function canGenerateLinkForUser(
   if (tier === 'advanced' ? isAdvancedAuthorizedForUser(req, user, billing) : isPlanActiveAndNotExpired(billing, 'basic')) {
     return { allowed: true, billing };
   }
-  if (billing.linksUsed < FREE_LINK_LIMIT) {
+  if (!billing.tastingUsed && billing.linksUsed < FREE_LINK_LIMIT) {
+    return { allowed: true, billing };
+  }
+  if (maybeActivateTasting(req, user, billing)) {
     return { allowed: true, billing };
   }
   return { allowed: false, billing };
 }
 
 function buildBillingPayload(req: Request, user: AuthenticatedUser, billing: UserBillingRecord) {
+  maybeActivateTasting(req, user, billing);
   const requests = Array.from(paymentRequestsById.values())
     .filter((r) => r.ownerId === user.uid)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  const hasPaid = hasActivePaidSearchAccess(req, user, billing);
+  const tastingActive = !hasPaid && isTastingActive(billing);
+  const tastingRemainingSeconds =
+    tastingActive && billing.tastingExpiresAt
+      ? Math.max(0, Math.floor((new Date(billing.tastingExpiresAt).getTime() - Date.now()) / 1000))
+      : 0;
+  const linkDownloadBlocked = isLinkDownloadBlocked(req, user, billing);
 
   return {
     searchesUsed: billing.searchesUsed,
@@ -512,6 +619,12 @@ function buildBillingPayload(req: Request, user: AuthenticatedUser, billing: Use
     advancedUnlocked: isAdvancedAuthorizedForUser(req, user, billing),
     subscriptionStatus: billing.subscriptionStatus,
     planExpiresAt: billing.planExpiresAt,
+    tastingActive,
+    tastingUsed: billing.tastingUsed,
+    tastingStartedAt: billing.tastingStartedAt,
+    tastingExpiresAt: billing.tastingExpiresAt,
+    tastingRemainingSeconds,
+    linkDownloadBlocked,
     monthlyPriceBrl: MONTHLY_PLAN_BRL,
     recipientName: ADMIN_RECIPIENT_NAME,
     pixCpf: ADMIN_PIX_CPF,
@@ -520,10 +633,13 @@ function buildBillingPayload(req: Request, user: AuthenticatedUser, billing: Use
   };
 }
 
-function buildSearchPaymentRequiredBody(searchesUsed: number) {
+function buildSearchPaymentRequiredBody(searchesUsed: number, tastingExpired = false) {
   return {
-    error: `Cota gratuita de ${FREE_SEARCH_LIMIT} pesquisas atingida (${searchesUsed}/${FREE_SEARCH_LIMIT}). Para continuar pesquisando, compre o acesso (R$ ${MONTHLY_PLAN_BRL},00/mês via PIX CPF ${ADMIN_PIX_CPF} · ${ADMIN_RECIPIENT_NAME}) e entre em contato com o Administrador para liberar via Painel do Administrador.`,
+    error: tastingExpired
+      ? `Suas ${FREE_SEARCH_LIMIT} pesquisas gratuitas e as 2 horas de degustação terminaram. Para continuar, compre o acesso (R$ ${MONTHLY_PLAN_BRL},00/mês via PIX CPF ${ADMIN_PIX_CPF} · ${ADMIN_RECIPIENT_NAME}) e entre em contato com o Administrador para liberar via Painel do Administrador.`
+      : `Cota gratuita de ${FREE_SEARCH_LIMIT} pesquisas atingida (${searchesUsed}/${FREE_SEARCH_LIMIT}). Para continuar pesquisando, compre o acesso (R$ ${MONTHLY_PLAN_BRL},00/mês via PIX CPF ${ADMIN_PIX_CPF} · ${ADMIN_RECIPIENT_NAME}) e entre em contato com o Administrador para liberar via Painel do Administrador.`,
     paymentRequired: true,
+    tastingExpired,
     quotaType: 'search',
     searchesUsed,
     freeSearchLimit: FREE_SEARCH_LIMIT,
@@ -534,10 +650,13 @@ function buildSearchPaymentRequiredBody(searchesUsed: number) {
   };
 }
 
-function buildPaymentRequiredBody(linksUsed: number) {
+function buildPaymentRequiredBody(linksUsed: number, tastingExpired = false) {
   return {
-    error: `Limite de ${FREE_LINK_LIMIT} links gratuitos atingido. Efetue o pagamento de R$ ${MONTHLY_PLAN_BRL},00/mês via PIX (CPF ${ADMIN_PIX_CPF} · ${ADMIN_RECIPIENT_NAME}) para liberar pelo Painel Master.`,
+    error: tastingExpired
+      ? `Seu período de 2 horas de degustação encerrou. Efetue o pagamento de R$ ${MONTHLY_PLAN_BRL},00/mês via PIX (CPF ${ADMIN_PIX_CPF} · ${ADMIN_RECIPIENT_NAME}) para liberar pelo Painel do Administrador.`
+      : `Limite de ${FREE_LINK_LIMIT} links gratuitos atingido. Efetue o pagamento de R$ ${MONTHLY_PLAN_BRL},00/mês via PIX (CPF ${ADMIN_PIX_CPF} · ${ADMIN_RECIPIENT_NAME}) para liberar pelo Painel Master.`,
     paymentRequired: true,
+    tastingExpired,
     quotaType: 'link',
     linksUsed,
     freeLimit: FREE_LINK_LIMIT,
@@ -1429,7 +1548,9 @@ export function createApp() {
     try {
       const searchQuota = await canUseSearchForUser(req, authedUser);
       if (!searchQuota.allowed) {
-        res.status(402).json(buildSearchPaymentRequiredBody(searchQuota.billing.searchesUsed));
+        res
+          .status(402)
+          .json(buildSearchPaymentRequiredBody(searchQuota.billing.searchesUsed, searchQuota.billing.tastingUsed));
         return;
       }
 
@@ -1467,7 +1588,9 @@ export function createApp() {
       if (actionMode === 'generate_link') {
         const linkQuota = canGenerateLinkForUser(req, authedUser, 'basic');
         if (!linkQuota.allowed) {
-          res.status(402).json(buildPaymentRequiredBody(linkQuota.billing.linksUsed));
+          res
+            .status(402)
+            .json(buildPaymentRequiredBody(linkQuota.billing.linksUsed, linkQuota.billing.tastingUsed));
           return;
         }
       }
@@ -1485,8 +1608,24 @@ export function createApp() {
         searchQuota.billing.linksUsed += 1;
       }
       searchQuota.billing.updatedAt = new Date().toISOString();
+      maybeActivateTasting(req, authedUser, searchQuota.billing);
 
-      res.json({ ...result, billing: buildBillingPayload(req, authedUser, searchQuota.billing) });
+      const billingPayload = buildBillingPayload(req, authedUser, searchQuota.billing);
+      const enrichedLink = result.generatedLink
+        ? {
+            ...result.generatedLink,
+            previewPath: `/s/${result.generatedLink.subdomain || 'app'}/${result.generatedLink.slug}?previewToken=${encodeURIComponent(
+              createSitePreviewToken(result.generatedLink.slug, authedUser.uid)
+            )}`,
+            downloadBlocked: billingPayload.linkDownloadBlocked,
+          }
+        : undefined;
+
+      res.json({
+        ...result,
+        ...(enrichedLink ? { generatedLink: enrichedLink } : {}),
+        billing: billingPayload,
+      });
     } catch (err) {
       const mapped = mapGeminiError(err);
       res.status(mapped.status).json({ error: mapped.message });
@@ -1751,7 +1890,9 @@ export function createApp() {
   app.post('/api/diagnostics/phone-prefix', requireAuth, async (req: AuthedRequest, res) => {
     const searchQuota = await canUseSearchForUser(req, req.authUser!);
     if (!searchQuota.allowed) {
-      res.status(402).json(buildSearchPaymentRequiredBody(searchQuota.billing.searchesUsed));
+      res
+        .status(402)
+        .json(buildSearchPaymentRequiredBody(searchQuota.billing.searchesUsed, searchQuota.billing.tastingUsed));
       return;
     }
     const { phoneNumber } = req.body ?? {};
@@ -1766,6 +1907,7 @@ export function createApp() {
     }
     searchQuota.billing.searchesUsed += 1;
     searchQuota.billing.updatedAt = new Date().toISOString();
+    maybeActivateTasting(req, req.authUser!, searchQuota.billing);
     res.json({ ...result, billing: buildBillingPayload(req, req.authUser!, searchQuota.billing) });
   });
 
@@ -1791,14 +1933,14 @@ export function createApp() {
       }
 
       if (!searchQuota.allowed) {
-        res.status(402).json(buildSearchPaymentRequiredBody(billing.searchesUsed));
+        res.status(402).json(buildSearchPaymentRequiredBody(billing.searchesUsed, billing.tastingUsed));
         return;
       }
 
       if (actionMode === 'generate_link') {
         const quota = canGenerateLinkForUser(req, req.authUser!, resolvedTier);
         if (!quota.allowed) {
-          res.status(402).json(buildPaymentRequiredBody(quota.billing.linksUsed));
+          res.status(402).json(buildPaymentRequiredBody(quota.billing.linksUsed, quota.billing.tastingUsed));
           return;
         }
       }
@@ -1843,8 +1985,24 @@ export function createApp() {
         billing.linksUsed += 1;
       }
       billing.updatedAt = new Date().toISOString();
+      maybeActivateTasting(req, req.authUser!, billing);
 
-      res.json({ ...result, billing: buildBillingPayload(req, req.authUser!, billing) });
+      const billingPayload = buildBillingPayload(req, req.authUser!, billing);
+      const enrichedLink = result.generatedLink
+        ? {
+            ...result.generatedLink,
+            previewPath: `/s/${result.generatedLink.subdomain || 'app'}/${result.generatedLink.slug}?previewToken=${encodeURIComponent(
+              createSitePreviewToken(result.generatedLink.slug, req.authUser!.uid)
+            )}`,
+            downloadBlocked: billingPayload.linkDownloadBlocked,
+          }
+        : undefined;
+
+      res.json({
+        ...result,
+        ...(enrichedLink ? { generatedLink: enrichedLink } : {}),
+        billing: billingPayload,
+      });
     } catch (err) {
       const mapped = mapGeminiError(err);
       res.status(mapped.status).json({ error: mapped.message });
@@ -1855,7 +2013,9 @@ export function createApp() {
     try {
       const searchQuota = await canUseSearchForUser(req, req.authUser!);
       if (!searchQuota.allowed) {
-        res.status(402).json(buildSearchPaymentRequiredBody(searchQuota.billing.searchesUsed));
+        res
+          .status(402)
+          .json(buildSearchPaymentRequiredBody(searchQuota.billing.searchesUsed, searchQuota.billing.tastingUsed));
         return;
       }
 
@@ -1895,6 +2055,7 @@ export function createApp() {
 
       searchQuota.billing.searchesUsed += 1;
       searchQuota.billing.updatedAt = new Date().toISOString();
+      maybeActivateTasting(req, req.authUser!, searchQuota.billing);
       const parsed = JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
       res.json({ ...parsed, billing: buildBillingPayload(req, req.authUser!, searchQuota.billing) });
     } catch (err) {
@@ -1939,7 +2100,9 @@ export function createApp() {
     try {
       const searchQuota = await canUseSearchForUser(req, req.authUser!);
       if (!searchQuota.allowed) {
-        res.status(402).json(buildSearchPaymentRequiredBody(searchQuota.billing.searchesUsed));
+        res
+          .status(402)
+          .json(buildSearchPaymentRequiredBody(searchQuota.billing.searchesUsed, searchQuota.billing.tastingUsed));
         return;
       }
 
@@ -1961,6 +2124,7 @@ Entrada: ${typeof commandInput === 'string' ? commandInput : 'N/A'}`,
 
       searchQuota.billing.searchesUsed += 1;
       searchQuota.billing.updatedAt = new Date().toISOString();
+      maybeActivateTasting(req, req.authUser!, searchQuota.billing);
       res.json({
         explanation: response.text ?? '',
         billing: buildBillingPayload(req, req.authUser!, searchQuota.billing),
@@ -1992,13 +2156,13 @@ Entrada: ${typeof commandInput === 'string' ? commandInput : 'N/A'}`,
       }
 
       if (!searchQuota.allowed) {
-        res.status(402).json(buildSearchPaymentRequiredBody(billingCheck.searchesUsed));
+        res.status(402).json(buildSearchPaymentRequiredBody(billingCheck.searchesUsed, billingCheck.tastingUsed));
         return;
       }
 
       const quota = canGenerateLinkForUser(req, req.authUser!, resolvedTier);
       if (!quota.allowed) {
-        res.status(402).json(buildPaymentRequiredBody(quota.billing.linksUsed));
+        res.status(402).json(buildPaymentRequiredBody(quota.billing.linksUsed, quota.billing.tastingUsed));
         return;
       }
 
@@ -2190,6 +2354,8 @@ Entrada: ${typeof commandInput === 'string' ? commandInput : 'N/A'}`,
       quota.billing.searchesUsed += 1;
       quota.billing.linksUsed += 1;
       quota.billing.updatedAt = new Date().toISOString();
+      maybeActivateTasting(req, req.authUser!, quota.billing);
+      const billingPayload = buildBillingPayload(req, req.authUser!, quota.billing);
 
       res.status(201).json({
         site: {
@@ -2197,12 +2363,14 @@ Entrada: ${typeof commandInput === 'string' ? commandInput : 'N/A'}`,
           recordsCount: initialMgmtRecords.length,
           leadsCount: 0,
           ordersCount: 0,
+          previewPath: buildSignedPreviewPath(site),
+          downloadBlocked: billingPayload.linkDownloadBlocked,
           defaultManagerAccess: {
             email: defaultManagerEmail,
             passcode: generatedPasscode,
           },
         },
-        billing: buildBillingPayload(req, req.authUser!, quota.billing),
+        billing: billingPayload,
       });
     } catch (err) {
       const mapped = mapGeminiError(err);
@@ -2210,8 +2378,12 @@ Entrada: ${typeof commandInput === 'string' ? commandInput : 'N/A'}`,
     }
   });
 
-  app.get('/api/sites', requireAuth, (req: AuthedRequest, res) => {
+  app.get('/api/sites', requireAuth, async (req: AuthedRequest, res) => {
     const isAdmin = req.authUser!.role === 'admin';
+    const billing = getOrCreateBilling(req.authUser!.uid, req.authUser!.email, req.authUser!.displayName);
+    await syncFirestoreBillingIfGoogle(req, req.authUser!, billing);
+    maybeActivateTasting(req, req.authUser!, billing);
+    const downloadBlocked = isLinkDownloadBlocked(req, req.authUser!, billing);
     const list = Array.from(generatedSitesBySlug.values())
       .filter((s) => isAdmin || s.ownerId === req.authUser!.uid)
       .map((s) => ({
@@ -2219,6 +2391,8 @@ Entrada: ${typeof commandInput === 'string' ? commandInput : 'N/A'}`,
         leadsCount: (siteLeadsBySlug.get(s.slug) || []).length,
         ordersCount: (siteOrdersBySlug.get(s.slug) || []).length,
         recordsCount: (siteManagementRecordsBySlug.get(s.slug) || []).length,
+        previewPath: buildSignedPreviewPath(s),
+        downloadBlocked,
       }))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     res.json({ sites: list });
@@ -2976,25 +3150,38 @@ Interprete o pedido e devolva JSON com:
   });
 
   // Serve generated sites/apps on /s/:subdomain/:slug and /site/:slug
-  app.get('/s/:subdomain/:slug', (req, res) => {
+  function serveGeneratedSite(req: Request, res: Response) {
     const slug = String(req.params.slug || '');
     const site = generatedSitesBySlug.get(slug);
     if (!site) {
       res.status(404).send('<!doctype html><html lang="pt-BR"><body style="font-family:sans-serif;background:#07090e;color:#f1f5f9;display:flex;align-items:center;justify-content:center;min-height:100vh;"><p>Subdomínio ou página não encontrada nesta sessão.</p></body></html>');
       return;
     }
-    res.type('html').send(renderGeneratedSiteHtml(site));
-  });
 
-  app.get('/site/:slug', (req, res) => {
-    const slug = String(req.params.slug || '');
-    const site = generatedSitesBySlug.get(slug);
-    if (!site) {
-      res.status(404).send('<!doctype html><html lang="pt-BR"><body style="font-family:sans-serif;background:#07090e;color:#f1f5f9;display:flex;align-items:center;justify-content:center;min-height:100vh;"><p>Página não encontrada nesta sessão.</p></body></html>');
+    const restriction = isOwnerRestrictedForPublicLink(site.ownerId);
+    const previewAuth = verifySitePreviewToken(req.query.previewToken, site.slug);
+
+    if (restriction.restricted) {
+      if (restriction.tastingExpired || !previewAuth || previewAuth.uid !== site.ownerId) {
+        const titleMsg = restriction.tastingExpired
+          ? 'Período de degustação de 2 horas encerrado'
+          : 'Modo Degustação (2h) — Somente Prévia no App';
+        const bodyMsg = restriction.tastingExpired
+          ? 'Suas 10 pesquisas gratuitas e as 2 horas de degustação terminaram. Compre o acesso (R$ 100,00/mês via PIX CPF 330.048.558.44 · Raimundo Netto) e solicite liberação ao Administrador para abrir e baixar este link.'
+          : 'Você está no período de degustação de 2 horas: o site pode ser visualizado normalmente na Prévia dentro do aplicativo Blubeck, mas baixar, copiar ou abrir o link externo fica bloqueado até o pagamento e liberação no Painel do Administrador.';
+        res.status(402).type('html').send(`<!doctype html><html lang="pt-BR"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/><title>${titleMsg}</title></head><body style="margin:0;font-family:system-ui,-apple-system,sans-serif;background:#07090e;color:#f1f5f9;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px;"><div style="max-width:520px;background:#0e131d;border:1px solid #f59e0b;border-radius:16px;padding:28px;text-align:center;"><div style="font-size:12px;font-family:monospace;color:#fbbf24;text-transform:uppercase;margin-bottom:8px;">Blubeck · Acesso Restrito na Degustação</div><h1 style="margin:0 0 12px 0;font-size:20px;color:#ffffff;">${titleMsg}</h1><p style="margin:0 0 18px 0;font-size:14px;line-height:1.6;color:#cbd5e1;">${bodyMsg}</p><div style="font-size:12px;font-family:monospace;color:#67e8f9;background:#07090e;border:1px solid #1e293b;border-radius:10px;padding:12px;">PIX CPF: 330.048.558.44 · Raimundo Netto · WhatsApp (96) 98115-3517</div></div></body></html>`);
+        return;
+      }
+      res.type('html').send(renderGeneratedSiteHtml(site, { previewOnly: true }));
       return;
     }
-    res.type('html').send(renderGeneratedSiteHtml(site));
-  });
+
+    res.type('html').send(renderGeneratedSiteHtml(site, { previewOnly: false }));
+  }
+
+  app.get('/s/:subdomain/:slug', serveGeneratedSite);
+
+  app.get('/site/:slug', serveGeneratedSite);
 
   // Client API & Access Token Issuance
   app.post('/api/client-apis/issue', requireAuth, (req: AuthedRequest, res) => {
@@ -3135,9 +3322,25 @@ Interprete o pedido e devolva JSON com:
   });
 
   // Full Backup Export & Restore
-  app.get('/api/backup/export', requireAuth, (req: AuthedRequest, res) => {
+  app.get('/api/backup/export', requireAuth, async (req: AuthedRequest, res) => {
     const uid = req.authUser!.uid;
     const isAdmin = req.authUser!.role === 'admin';
+    const billing = getOrCreateBilling(uid, req.authUser!.email, req.authUser!.displayName);
+    await syncFirestoreBillingIfGoogle(req, req.authUser!, billing);
+    maybeActivateTasting(req, req.authUser!, billing);
+
+    if (isLinkDownloadBlocked(req, req.authUser!, billing)) {
+      res.status(402).json({
+        error:
+          'Durante as 2 horas de degustação (ou após encerrar a cota) você pode visualizar os sites no Preview, mas não pode baixar links nem exportar backups. Compre o acesso e solicite liberação ao Administrador.',
+        paymentRequired: true,
+        linkDownloadBlocked: true,
+        tastingActive: isTastingActive(billing),
+        tastingExpired: billing.tastingUsed && !isTastingActive(billing),
+      });
+      return;
+    }
+
     const userSites = Array.from(generatedSitesBySlug.values()).filter(
       (s) => isAdmin || s.ownerId === uid
     );
@@ -3431,6 +3634,10 @@ Interprete o pedido e devolva JSON com:
         advancedUnlocked: b?.advancedUnlocked ?? false,
         subscriptionStatus: b?.subscriptionStatus ?? 'free',
         planExpiresAt: b?.planExpiresAt ?? null,
+        tastingUsed: b?.tastingUsed ?? false,
+        tastingStartedAt: b?.tastingStartedAt ?? null,
+        tastingExpiresAt: b?.tastingExpiresAt ?? null,
+        tastingActive: b ? isTastingActive(b) : false,
       };
     });
     res.json({ users: list });
@@ -3440,7 +3647,10 @@ Interprete o pedido e devolva JSON com:
     const requests = Array.from(paymentRequestsById.values()).sort((a, b) =>
       b.createdAt.localeCompare(a.createdAt)
     );
-    const billings = Array.from(userBillingByUid.values());
+    const billings = Array.from(userBillingByUid.values()).map((b) => ({
+      ...b,
+      tastingActive: isTastingActive(b),
+    }));
     const advancedCodes = Array.from(issuedAdvancedCodes.values()).sort((a, b) =>
       b.createdAt.localeCompare(a.createdAt)
     );
@@ -3464,6 +3674,9 @@ Interprete o pedido e devolva JSON com:
     if (action === 'reset_quota') {
       billing.searchesUsed = 0;
       billing.linksUsed = 0;
+      billing.tastingUsed = false;
+      billing.tastingStartedAt = null;
+      billing.tastingExpiresAt = null;
       billing.updatedAt = now;
       res.json({ ok: true, billing });
       return;

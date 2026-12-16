@@ -133,6 +133,12 @@ export const PaymentUnlockModal: React.FC<PaymentUnlockModalProps> = ({
     }
   };
 
+  const tastingActive = Boolean(billing?.tastingActive);
+  const tastingUsed = Boolean(billing?.tastingUsed);
+  const tastingSecs = billing?.tastingRemainingSeconds ?? 0;
+  const tastingHours = Math.floor(tastingSecs / 3600);
+  const tastingMins = Math.max(0, Math.floor((tastingSecs % 3600) / 60));
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
       <div className="w-full max-w-lg bg-[#0E131D] border border-slate-700 rounded-xl shadow-2xl overflow-hidden">
@@ -145,6 +151,11 @@ export const PaymentUnlockModal: React.FC<PaymentUnlockModalProps> = ({
               </h3>
               <p className="text-[11px] text-slate-400">
                 Cota gratuita: {searchesUsed}/{freeSearchLimit} pesquisas · {linksUsed}/{freeLimit} links
+                {tastingActive
+                  ? ` · Degustação ativa (${tastingHours}h ${String(tastingMins).padStart(2, '0')}m)`
+                  : tastingUsed && !billing?.basicUnlocked && !billing?.advancedUnlocked && !billing?.unlimited
+                    ? ' · Degustação de 2h encerrada'
+                    : ''}
               </p>
             </div>
           </div>
@@ -162,6 +173,16 @@ export const PaymentUnlockModal: React.FC<PaymentUnlockModalProps> = ({
           {reasonMessage && (
             <div className="p-3 rounded-lg bg-amber-950/40 border border-amber-500/40 text-xs text-amber-100 leading-relaxed">
               {reasonMessage}
+            </div>
+          )}
+
+          {tastingActive && !reasonMessage && (
+            <div className="p-3 rounded-lg bg-cyan-950/35 border border-cyan-500/40 text-xs text-cyan-100 leading-relaxed">
+              Você está no período de <strong>2 horas de degustação</strong> (restam{' '}
+              <span className="font-mono text-cyan-300">
+                {tastingHours}h {String(tastingMins).padStart(2, '0')}m
+              </span>
+              ). Você pode testar a IA e visualizar seus sites no <strong>Preview</strong>, mas baixar, copiar ou abrir links externamente exige pagamento e liberação no Painel do Administrador.
             </div>
           )}
 
